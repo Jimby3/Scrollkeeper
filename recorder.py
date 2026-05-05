@@ -16,6 +16,7 @@ class TimedSink(discord.sinks.Sink):
         self._pcm: dict[int, bytearray] = {}
         self._offsets: dict[int, float] = {}
 
+    @discord.sinks.Filters.container
     def write(self, data: bytes, user: int) -> None:
         if user not in self._pcm:
             self._pcm[user] = bytearray()
@@ -23,6 +24,7 @@ class TimedSink(discord.sinks.Sink):
         self._pcm[user].extend(data)
 
     def cleanup(self) -> None:
+        self.finished = True
         self._pcm.clear()
         self._offsets.clear()
 
@@ -34,6 +36,8 @@ class TimedSink(discord.sinks.Sink):
         return self._offsets.get(user_id, 0.0)
 
     def to_wav(self, user_id: int) -> io.BytesIO:
+        if user_id not in self._pcm:
+            raise ValueError(f"No audio recorded for user {user_id}")
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
             wf.setnchannels(CHANNELS)
