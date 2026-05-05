@@ -1,7 +1,15 @@
+import logging
 import time
 
 import discord
 from discord.commands import SlashCommandGroup
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)-5s %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+log = logging.getLogger("scrollkeeper")
 
 from recorder import TimedSink
 from transcriber import transcribe_users
@@ -35,6 +43,8 @@ async def _start_recording(
     vc = await voice_channel.connect()
     vc.start_recording(sink, _noop)
 
+    humans = [m for m in voice_channel.members if not m.bot]
+    log.info("Recording started in #%s (%d members)", voice_channel.name, len(humans))
     if notify:
         await notify.send(f"Recording started in **{voice_channel.name}**.")
 
@@ -46,19 +56,29 @@ async def _finish_recording(
     sink = bot_state["sink"]
     if sink is None:
         return  # already handled by a concurrent call
+    elapsed = int(time.monotonic() - bot_state["recording_start"])
     bot_state["sink"] = None
     bot_state["recording_start"] = None
 
     voice_client.stop_recording()
     await voice_client.disconnect()
 
+    h, rem = divmod(elapsed, 3600)
+    m, s = divmod(rem, 60)
+    log.info("Recording stopped — %dh%02dm%02ds", h, m, s)
+
     username_map: dict[int, str] = {}
     for user_id in sink.user_ids:
         user = await bot.fetch_user(user_id)
         username_map[user_id] = user.display_name
 
+    log.info("Transcribing %d speaker(s): %s", len(username_map), ", ".join(username_map.values()))
+    for uid, name in username_map.items():
+        log.info("  → %s", name)
+
     segments = transcribe_users(sink, username_map, WHISPER_MODEL)
     path = merge_and_write(segments, OUTPUT_DIR)
+    log.info("Transcript saved → %s (%d lines)", path, len(segments))
 
     if notify:
         await notify.send(f"Session complete. Transcript saved to `{path}`.")
@@ -139,7 +159,7 @@ bot.add_application_command(record_commands)
 @bot.event
 async def on_ready() -> None:
     await bot.sync_commands()
-    print(f"Logged in as {bot.user}")
+    log.info("Logged in as %s — watching for channel: %s", bot.user, TARGET_CHANNEL)
 
 
 @bot.event
@@ -164,7 +184,7 @@ async def on_voice_state_update(
                 if vc:
                     await _finish_recording(vc)
     except Exception as e:
-        print(f"[ERROR] on_voice_state_update: {e}")
+        log.error("on_voice_state_update: %s", e, exc_info=True)
 
 
 def _load_config() -> None:
@@ -186,7 +206,7 @@ def _save_partial_transcript() -> None:
     username_map = {uid: f"User{uid}" for uid in sink.user_ids}
     segments = transcribe_users(sink, username_map, WHISPER_MODEL)
     path = merge_and_write(segments, OUTPUT_DIR)
-    print(f"[SHUTDOWN] Partial transcript saved to {path}")
+    log.info("[SHUTDOWN] Partial transcript saved to %s", path)
 
 
 if __name__ == "__main__":

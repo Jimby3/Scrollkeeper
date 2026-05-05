@@ -1,9 +1,12 @@
+import logging
 import os
 import tempfile
 
 import whisper
 
 from recorder import TimedSink
+
+log = logging.getLogger("scrollkeeper")
 
 
 def transcribe_users(
@@ -24,13 +27,16 @@ def transcribe_users(
             f.write(wav_bytes.read())
 
         try:
+            log.info("Transcribing %s...", username)
             result = model.transcribe(tmp_path)
+            user_lines = sum(1 for seg in result["segments"] if seg["text"].strip())
+            log.info("  %s → %d line(s)", username, user_lines)
             for seg in result["segments"]:
                 text = seg["text"].strip()
                 if text:
                     segments.append((seg["start"] + offset, username, text))
         except Exception as e:
-            print(f"[WARN] Whisper failed for {username}: {e}")
+            log.warning("Whisper failed for %s: %s", username, e)
         finally:
             try:
                 os.unlink(tmp_path)
