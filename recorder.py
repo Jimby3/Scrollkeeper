@@ -25,8 +25,6 @@ class TimedSink(discord.sinks.Sink):
 
     def cleanup(self) -> None:
         self.finished = True
-        self._pcm.clear()
-        self._offsets.clear()
 
     @property
     def user_ids(self) -> list[int]:

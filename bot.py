@@ -26,14 +26,14 @@ async def _start_recording(
     notify: discord.abc.Messageable | None = None,
 ) -> None:
     sink = TimedSink()
+    bot_state["sink"] = sink          # sentinel: claim the slot before any await
+    bot_state["recording_start"] = time.monotonic()
 
     async def _noop(sink, *args):
         pass
 
     vc = await voice_channel.connect()
     vc.start_recording(sink, _noop)
-    bot_state["sink"] = sink
-    bot_state["recording_start"] = time.monotonic()
 
     if notify:
         await notify.send(f"Recording started in **{voice_channel.name}**.")
@@ -43,7 +43,9 @@ async def _finish_recording(
     voice_client: discord.VoiceClient,
     notify: discord.abc.Messageable | None = None,
 ) -> None:
-    sink: TimedSink = bot_state["sink"]
+    sink = bot_state["sink"]
+    if sink is None:
+        return  # already handled by a concurrent call
     bot_state["sink"] = None
     bot_state["recording_start"] = None
 
@@ -150,16 +152,19 @@ async def on_voice_state_update(
         return
     guild = member.guild
 
-    if after.channel and after.channel.name == TARGET_CHANNEL:
-        if bot_state["sink"] is None and guild.voice_client is None:
-            await _start_recording(after.channel)
+    try:
+        if after.channel and after.channel.name == TARGET_CHANNEL:
+            if bot_state["sink"] is None and guild.voice_client is None:
+                await _start_recording(after.channel)
 
-    if before.channel and before.channel.name == TARGET_CHANNEL:
-        humans = [m for m in before.channel.members if not m.bot]
-        if not humans and bot_state["sink"] is not None:
-            vc = guild.voice_client
-            if vc:
-                await _finish_recording(vc)
+        if before.channel and before.channel.name == TARGET_CHANNEL:
+            humans = [m for m in before.channel.members if not m.bot]
+            if not humans and bot_state["sink"] is not None:
+                vc = guild.voice_client
+                if vc:
+                    await _finish_recording(vc)
+    except Exception as e:
+        print(f"[ERROR] on_voice_state_update: {e}")
 
 
 def _load_config() -> None:
