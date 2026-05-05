@@ -1,0 +1,4 @@
+discord.py[voice]==2.3.2
+openai-whisper==20231117
+tomli==2.0.1
+pytest==8.1.1
