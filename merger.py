@@ -15,7 +15,7 @@ def merge_and_write(
     output_dir: str,
 ) -> Path:
     Path(output_dir).mkdir(parents=True, exist_ok=True)
-    filename = datetime.now().strftime("%Y-%m-%d_%H-%M") + "_session.txt"
+    filename = datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + "_session.txt"
     path = Path(output_dir) / filename
 
     sorted_segs = sorted(segments, key=lambda x: x[0])

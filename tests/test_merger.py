@@ -2,8 +2,6 @@ import os
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from merger import format_timestamp, merge_and_write
 
 
