@@ -73,3 +73,12 @@ def test_strips_whitespace_only_segments():
     with patch("transcriber.whisper.load_model", _mock_whisper([{"start": 0.0, "text": "   "}])):
         result = transcribe_users(sink, {1: "Alice"}, model_name="tiny")
     assert result == []
+
+
+def test_temp_file_is_cleaned_up():
+    sink = _wav_sink([1])
+    with patch("transcriber.whisper.load_model", _mock_whisper([{"start": 0.0, "text": "hi"}])):
+        with patch("transcriber.os.unlink") as mock_unlink:
+            transcribe_users(sink, {1: "Alice"}, model_name="tiny")
+    mock_unlink.assert_called_once()
+    assert mock_unlink.call_args[0][0].endswith(".wav")

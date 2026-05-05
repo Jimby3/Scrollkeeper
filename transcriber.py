@@ -20,8 +20,8 @@ def transcribe_users(
         wav_bytes = sink.to_wav(user_id)
 
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-            f.write(wav_bytes.read())
             tmp_path = f.name
+            f.write(wav_bytes.read())
 
         try:
             result = model.transcribe(tmp_path)
@@ -32,6 +32,9 @@ def transcribe_users(
         except Exception as e:
             print(f"[WARN] Whisper failed for {username}: {e}")
         finally:
-            os.unlink(tmp_path)
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
     return segments
