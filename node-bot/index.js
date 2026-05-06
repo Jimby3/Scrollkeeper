@@ -1,4 +1,4 @@
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
@@ -94,6 +94,23 @@ export function makeSessionHeader(campaign, sessionNumber, dateStr) {
   return '# ' + parts.join(' — ') + '\n';
 }
 
+export function makeDailyFilename(campaign, dateStr) {
+  if (campaign) return `${campaign}_${dateStr}_daily.txt`;
+  return `${dateStr}_daily.txt`;
+}
+
+export function appendToDaily(transcriptPath, dailyPath) {
+  if (!existsSync(transcriptPath)) return;
+  const content = readFileSync(transcriptPath, 'utf8');
+  const dailyExists = existsSync(dailyPath);
+  const dailyHasContent = dailyExists && readFileSync(dailyPath, 'utf8').length > 0;
+  if (dailyHasContent) {
+    appendFileSync(dailyPath, '\n' + content, 'utf8');
+  } else {
+    writeFileSync(dailyPath, content, 'utf8');
+  }
+}
+
 // --- Bot state ---
 // session: null | { id, dir, startMs, users: Map, timer, manifest, transcribeRunning }
 let session = null;
@@ -159,6 +176,16 @@ async function stopSession() {
   const transcriptPath = session.manifest.transcript_path;
   await runTranscribe(true);
   console.log(`[session] stopped — transcript in ${transcriptPath}`);
+
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const dailyPath = join(OUTPUT_DIR, makeDailyFilename(CAMPAIGN, dateStr));
+  try {
+    appendToDaily(transcriptPath, dailyPath);
+    console.log(`[session] daily transcript → ${dailyPath}`);
+  } catch (err) {
+    console.warn(`[session] failed to update daily transcript: ${err.message}`);
+  }
+
   session = null;
 
   rmSync(sessionDir, { recursive: true, force: true });

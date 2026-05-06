@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeSessionId, writeWav, transcriptCommand, makeTranscriptFilename, makeSessionHeader } from './index.js';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { makeSessionId, writeWav, transcriptCommand, makeTranscriptFilename, makeSessionHeader, makeDailyFilename, appendToDaily } from './index.js';
 
 test('makeSessionId returns ISO-like string with no colons', () => {
   const id = makeSessionId();
@@ -86,4 +89,62 @@ test('makeSessionHeader: only session_number', () => {
 
 test('makeSessionHeader: neither — returns null', () => {
   assert.equal(makeSessionHeader(null, null, '2026-05-06'), null);
+});
+
+// --- makeDailyFilename ---
+
+test('makeDailyFilename: with campaign', () => {
+  assert.equal(
+    makeDailyFilename('Stormhaven', '2026-05-06'),
+    'Stormhaven_2026-05-06_daily.txt',
+  );
+});
+
+test('makeDailyFilename: no campaign', () => {
+  assert.equal(
+    makeDailyFilename(null, '2026-05-06'),
+    '2026-05-06_daily.txt',
+  );
+});
+
+// --- appendToDaily ---
+
+test('appendToDaily: daily does not exist — creates it with transcript content', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'scrollkeeper-test-'));
+  try {
+    const transcriptPath = join(tmp, 'session.txt');
+    const dailyPath = join(tmp, 'daily.txt');
+    writeFileSync(transcriptPath, 'Session one content\n', 'utf8');
+    appendToDaily(transcriptPath, dailyPath);
+    assert.equal(readFileSync(dailyPath, 'utf8'), 'Session one content\n');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('appendToDaily: daily exists with content — appends with newline separator', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'scrollkeeper-test-'));
+  try {
+    const transcriptPath = join(tmp, 'session.txt');
+    const dailyPath = join(tmp, 'daily.txt');
+    writeFileSync(dailyPath, 'Session one content\n', 'utf8');
+    writeFileSync(transcriptPath, 'Session two content\n', 'utf8');
+    appendToDaily(transcriptPath, dailyPath);
+    assert.equal(readFileSync(dailyPath, 'utf8'), 'Session one content\n\nSession two content\n');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('appendToDaily: transcript does not exist — daily is unchanged', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'scrollkeeper-test-'));
+  try {
+    const transcriptPath = join(tmp, 'nonexistent.txt');
+    const dailyPath = join(tmp, 'daily.txt');
+    writeFileSync(dailyPath, 'Existing daily content\n', 'utf8');
+    appendToDaily(transcriptPath, dailyPath);
+    assert.equal(readFileSync(dailyPath, 'utf8'), 'Existing daily content\n');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
