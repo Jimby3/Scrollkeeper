@@ -1,5 +1,8 @@
 config.toml
 transcripts/
+recordings/
 __pycache__/
 *.pyc
 .venv/
+node-bot/node_modules/
+node-bot/package-lock.json
