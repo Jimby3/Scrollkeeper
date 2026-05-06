@@ -3,7 +3,6 @@ import { dirname, join, resolve } from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 
-import Anthropic from '@anthropic-ai/sdk';
 import {
   Client,
   GatewayIntentBits,
@@ -43,7 +42,6 @@ const SAVE_AUDIO = cfg.save_audio ?? false;
 const CAMPAIGN = cfg.campaign ?? null;
 const SESSION_NUMBER = cfg.session_number != null ? Number(cfg.session_number) : null;
 const AI_SUMMARY = cfg.ai_summary ?? false;
-const AI_API_KEY = cfg.ai_api_key ?? null;
 const TRANSCRIBE_INTERVAL_MS = 60_000;
 
 const SAMPLE_RATE = 48000;
@@ -124,33 +122,32 @@ const SUMMARY_SYSTEM_PROMPT =
   '• Funny moments\n\n' +
   'Be specific and use character/place names from the transcript. Skip headers that have nothing to report. Keep the total summary under 400 words.';
 
-export function buildSummaryPrompt(transcriptContent) {
-  return {
-    model: 'claude-sonnet-4-6',
-    max_tokens: 1024,
-    system: [
-      {
-        type: 'text',
-        text: SUMMARY_SYSTEM_PROMPT,
-        cache_control: { type: 'ephemeral' },
-      },
-    ],
-    messages: [{ role: 'user', content: transcriptContent }],
-  };
+export function buildSummaryInput(transcriptContent) {
+  return transcriptContent;
 }
 
 async function generateSummary(transcriptContent) {
-  if (!AI_API_KEY) return null;
-  if (!transcriptContent || !transcriptContent.trim()) return null;
-  try {
-    const anthropic = new Anthropic({ apiKey: AI_API_KEY });
-    const params = buildSummaryPrompt(transcriptContent);
-    const response = await anthropic.messages.create(params);
-    return response.content[0].text;
-  } catch (err) {
-    console.error('[summary] Claude API error:', err.message);
-    return null;
-  }
+  if (!AI_SUMMARY || !transcriptContent?.trim()) return null;
+  return new Promise((resolve) => {
+    const proc = spawn('claude', ['-p', SUMMARY_SYSTEM_PROMPT], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    let output = '';
+    proc.stdout.on('data', (chunk) => { output += chunk; });
+    proc.stdin.end(transcriptContent);
+    proc.on('close', (code) => {
+      if (code !== 0) {
+        console.error('[summary] claude exited with code', code);
+        resolve(null);
+      } else {
+        resolve(output.trim() || null);
+      }
+    });
+    proc.on('error', (err) => {
+      console.error('[summary] spawn error:', err.message);
+      resolve(null);
+    });
+  });
 }
 
 // --- Bot state ---
@@ -473,7 +470,7 @@ client.on('interactionCreate', async (interaction) => {
     const transcriptPath = await stopSession();
     await interaction.editReply('Session complete. Transcript saved.');
     if (POST_TRANSCRIPT && transcriptPath) await postTranscript(interaction, transcriptPath);
-    if (AI_SUMMARY && AI_API_KEY && transcriptPath) {
+    if (AI_SUMMARY && transcriptPath) {
       let transcriptContent = null;
       try {
         if (existsSync(transcriptPath)) {
@@ -544,9 +541,9 @@ client.on('interactionCreate', async (interaction) => {
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand() || interaction.commandName !== 'recap') return;
 
-  if (!AI_SUMMARY || !AI_API_KEY) {
+  if (!AI_SUMMARY) {
     return interaction.reply({
-      content: 'AI summary is not configured. Set `ai_summary = true` and `ai_api_key` in config.toml.',
+      content: 'AI summary is not configured. Set `ai_summary = true` in config.toml.',
       ephemeral: true,
     });
   }

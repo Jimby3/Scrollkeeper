@@ -21,7 +21,5 @@ post_transcript = false
 save_audio = false
 debug_audio_dir = "./debug_audio"
 
-# Set true to post an AI summary after each session
+# Set true to post an AI summary after each session (uses claude CLI)
 ai_summary = false
-# Anthropic API key for AI summaries
-# ai_api_key = "sk-ant-..."
