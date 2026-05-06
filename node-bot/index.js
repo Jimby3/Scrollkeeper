@@ -575,7 +575,7 @@ client.on('interactionCreate', async (interaction) => {
 
   if (!summary) {
     return interaction.followUp({
-      content: 'AI summary is not configured. Set `ai_summary = true` and `ai_api_key` in config.toml.',
+      content: 'Could not generate summary. The API returned an error — try again later.',
       ephemeral: true,
     });
   }
