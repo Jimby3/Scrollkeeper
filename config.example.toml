@@ -1,6 +1,22 @@
 token = "YOUR_BOT_TOKEN_HERE"
-target_channel = "dnd-table"
-whisper_model = "medium"
+target_channel = "dnd-table"       # exact name of the voice channel to watch
+whisper_model = "medium"           # tiny | base | small | medium | large-v3
 output_dir = "./transcripts"
 recordings_dir = "./recordings"
-python = "python3"
+
+# Whisper device — "cpu" or "cuda" (GPU cuts transcription time ~5-10x)
+device = "cpu"
+
+# Campaign tagging — used in the transcript filename and a header line written at session start
+# campaign = "Stormhaven"     # optional campaign name
+# session_number = 4          # optional session number (integer)
+
+# Character names, place names, spell names — helps Whisper recognise D&D vocabulary
+# whisper_prompt = "Theron, Mira, Valdris, Stormhaven, Fireball, Eldritch Blast"
+
+# Set true to upload the finished transcript to the text channel after /record stop
+post_transcript = false
+
+# Set true to keep per-user WAV files for debugging (written to debug_audio_dir)
+save_audio = false
+debug_audio_dir = "./debug_audio"

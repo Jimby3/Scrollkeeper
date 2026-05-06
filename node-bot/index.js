@@ -39,6 +39,8 @@ const DEBUG_AUDIO_DIR = cfg.debug_audio_dir
 const PYTHON_CMD = cfg.python ?? 'python3';
 const POST_TRANSCRIPT = cfg.post_transcript ?? false;
 const SAVE_AUDIO = cfg.save_audio ?? false;
+const CAMPAIGN = cfg.campaign ?? null;
+const SESSION_NUMBER = cfg.session_number != null ? Number(cfg.session_number) : null;
 const TRANSCRIBE_INTERVAL_MS = 60_000;
 
 const SAMPLE_RATE = 48000;
@@ -71,6 +73,27 @@ export function writeWav(pcmBuffer) {
   return Buffer.concat([header, pcmBuffer]);
 }
 
+export function makeTranscriptFilename(campaign, sessionNumber, dateStr) {
+  const parts = [];
+  if (campaign) parts.push(campaign);
+  if (sessionNumber != null) parts.push(`S${String(sessionNumber).padStart(2, '0')}`);
+  if (parts.length === 0) {
+    // Neither set — fall back to session-id style (caller passes the id as dateStr context)
+    return null;
+  }
+  parts.push(dateStr);
+  return parts.join('_') + '_session.txt';
+}
+
+export function makeSessionHeader(campaign, sessionNumber, dateStr) {
+  if (!campaign && sessionNumber == null) return null;
+  const parts = [];
+  if (campaign) parts.push(campaign);
+  if (sessionNumber != null) parts.push(`Session ${sessionNumber}`);
+  parts.push(dateStr);
+  return '# ' + parts.join(' — ') + '\n';
+}
+
 // --- Bot state ---
 // session: null | { id, dir, startMs, users: Map, timer, manifest, transcribeRunning }
 let session = null;
@@ -88,7 +111,16 @@ function startSession(channel) {
   mkdirSync(dir, { recursive: true });
   mkdirSync(OUTPUT_DIR, { recursive: true });
 
-  const transcriptPath = join(OUTPUT_DIR, `${id}_session.txt`);
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const filenameOverride = makeTranscriptFilename(CAMPAIGN, SESSION_NUMBER, dateStr);
+  const transcriptFilename = filenameOverride ?? `${id}_session.txt`;
+  const transcriptPath = join(OUTPUT_DIR, transcriptFilename);
+
+  const header = makeSessionHeader(CAMPAIGN, SESSION_NUMBER, dateStr);
+  if (header !== null) {
+    writeFileSync(transcriptPath, header);
+  }
+
   const manifest = {
     session_id: id,
     transcript_path: transcriptPath,
