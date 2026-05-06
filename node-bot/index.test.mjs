@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { makeSessionId, writeWav, transcriptCommand, makeTranscriptFilename, makeSessionHeader, makeDailyFilename, appendToDaily } from './index.js';
+import { makeSessionId, writeWav, transcriptCommand, makeTranscriptFilename, makeSessionHeader, makeDailyFilename, appendToDaily, buildSummaryPrompt } from './index.js';
 
 test('makeSessionId returns ISO-like string with no colons', () => {
   const id = makeSessionId();
@@ -147,4 +147,43 @@ test('appendToDaily: transcript does not exist — daily is unchanged', () => {
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// --- buildSummaryPrompt ---
+
+test('buildSummaryPrompt: returns correct model', () => {
+  const params = buildSummaryPrompt('Some transcript content');
+  assert.equal(params.model, 'claude-sonnet-4-6');
+});
+
+test('buildSummaryPrompt: has max_tokens set', () => {
+  const params = buildSummaryPrompt('Some transcript content');
+  assert.ok(typeof params.max_tokens === 'number' && params.max_tokens > 0);
+});
+
+test('buildSummaryPrompt: system is array with one text block and cache_control', () => {
+  const params = buildSummaryPrompt('Some transcript content');
+  assert.ok(Array.isArray(params.system));
+  assert.equal(params.system.length, 1);
+  const block = params.system[0];
+  assert.equal(block.type, 'text');
+  assert.ok(typeof block.text === 'string' && block.text.length > 0);
+  assert.deepEqual(block.cache_control, { type: 'ephemeral' });
+});
+
+test('buildSummaryPrompt: system prompt mentions D&D session headers', () => {
+  const params = buildSummaryPrompt('Some transcript content');
+  const systemText = params.system[0].text;
+  assert.ok(systemText.includes('Key plot developments'));
+  assert.ok(systemText.includes('Loot'));
+  assert.ok(systemText.includes('Funny moments'));
+});
+
+test('buildSummaryPrompt: messages array contains transcript as user content', () => {
+  const transcript = 'DM: You enter the tavern.\nPlayer: I look for trouble.';
+  const params = buildSummaryPrompt(transcript);
+  assert.ok(Array.isArray(params.messages));
+  assert.equal(params.messages.length, 1);
+  assert.equal(params.messages[0].role, 'user');
+  assert.equal(params.messages[0].content, transcript);
 });

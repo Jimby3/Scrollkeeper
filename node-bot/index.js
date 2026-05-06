@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 
+import Anthropic from '@anthropic-ai/sdk';
 import {
   Client,
   GatewayIntentBits,
@@ -41,6 +42,8 @@ const POST_TRANSCRIPT = cfg.post_transcript ?? false;
 const SAVE_AUDIO = cfg.save_audio ?? false;
 const CAMPAIGN = cfg.campaign ?? null;
 const SESSION_NUMBER = cfg.session_number != null ? Number(cfg.session_number) : null;
+const AI_SUMMARY = cfg.ai_summary ?? false;
+const AI_API_KEY = cfg.ai_api_key ?? null;
 const TRANSCRIBE_INTERVAL_MS = 60_000;
 
 const SAMPLE_RATE = 48000;
@@ -108,6 +111,45 @@ export function appendToDaily(transcriptPath, dailyPath) {
     appendFileSync(dailyPath, '\n' + content, 'utf8');
   } else {
     writeFileSync(dailyPath, content, 'utf8');
+  }
+}
+
+const SUMMARY_SYSTEM_PROMPT =
+  'You are summarizing a D&D tabletop RPG session transcript. The transcript contains timestamped dialogue from players and a Dungeon Master.\n\n' +
+  'Produce a concise bullet-point summary under these headers:\n' +
+  '• Key plot developments\n' +
+  '• Decisions made\n' +
+  '• Notable combat / skill checks\n' +
+  '• Loot & rewards\n' +
+  '• Funny moments\n\n' +
+  'Be specific and use character/place names from the transcript. Skip headers that have nothing to report. Keep the total summary under 400 words.';
+
+export function buildSummaryPrompt(transcriptContent) {
+  return {
+    model: 'claude-sonnet-4-6',
+    max_tokens: 1024,
+    system: [
+      {
+        type: 'text',
+        text: SUMMARY_SYSTEM_PROMPT,
+        cache_control: { type: 'ephemeral' },
+      },
+    ],
+    messages: [{ role: 'user', content: transcriptContent }],
+  };
+}
+
+async function generateSummary(transcriptContent) {
+  if (!AI_API_KEY) return null;
+  if (!transcriptContent || !transcriptContent.trim()) return null;
+  try {
+    const anthropic = new Anthropic({ apiKey: AI_API_KEY });
+    const params = buildSummaryPrompt(transcriptContent);
+    const response = await anthropic.messages.create(params);
+    return response.content[0].text;
+  } catch (err) {
+    console.error('[summary] Claude API error:', err.message);
+    return null;
   }
 }
 
@@ -384,6 +426,20 @@ client.on('interactionCreate', async (interaction) => {
     const transcriptPath = await stopSession();
     await interaction.editReply('Session complete. Transcript saved.');
     if (POST_TRANSCRIPT && transcriptPath) await postTranscript(interaction, transcriptPath);
+    if (AI_SUMMARY && AI_API_KEY && transcriptPath) {
+      let transcriptContent = null;
+      try {
+        if (existsSync(transcriptPath)) {
+          transcriptContent = readFileSync(transcriptPath, 'utf8');
+        }
+      } catch (_) {}
+      if (transcriptContent && transcriptContent.trim()) {
+        const summary = await generateSummary(transcriptContent);
+        if (summary) {
+          await interaction.followUp({ content: `**Session Summary**\n\n${summary}` });
+        }
+      }
+    }
     return;
   }
 

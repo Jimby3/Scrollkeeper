@@ -20,3 +20,8 @@ post_transcript = false
 # Set true to keep per-user WAV files for debugging (written to debug_audio_dir)
 save_audio = false
 debug_audio_dir = "./debug_audio"
+
+# Set true to post an AI summary after each session
+ai_summary = false
+# Anthropic API key for AI summaries
+# ai_api_key = "sk-ant-..."
