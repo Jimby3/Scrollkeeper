@@ -358,9 +358,25 @@ client.on('interactionCreate', async (interaction) => {
     });
   }
 
-  await interaction.deferReply();
-  await interaction.editReply("Here's what we have so far:");
-  await postTranscript(interaction, transcriptPath);
+  // Read content before deferring so we can give an ephemeral reply if empty.
+  let content;
+  try {
+    content = readFileSync(transcriptPath, 'utf8');
+  } catch {
+    return interaction.reply({ content: 'Could not read transcript.', ephemeral: true });
+  }
+
+  if (!content.trim()) {
+    return interaction.reply({ content: 'The transcript is empty so far.', ephemeral: true });
+  }
+
+  try {
+    await interaction.deferReply();
+    await interaction.editReply("Here's what we have so far:");
+    await postTranscript(interaction, transcriptPath);
+  } catch {
+    await interaction.followUp({ content: 'Could not read transcript.', ephemeral: true });
+  }
 });
 
 // --- Auto-join / auto-leave ---
