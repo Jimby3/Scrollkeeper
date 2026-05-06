@@ -1,4 +1,4 @@
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
@@ -399,6 +399,53 @@ export const transcriptCommand = new SlashCommandBuilder()
   .setName('transcript')
   .setDescription('Post the current session transcript to this channel');
 
+export const recapCommand = new SlashCommandBuilder()
+  .setName('recap')
+  .setDescription('Post a "Previously on..." AI summary of a session transcript')
+  .addIntegerOption((opt) =>
+    opt.setName('session').setDescription('Session number to recap (omit for most recent)').setRequired(false),
+  );
+
+export function findTranscriptFile(outputDir, sessionNumber) {
+  let files;
+  try {
+    files = readdirSync(outputDir);
+  } catch {
+    return null;
+  }
+
+  let candidates = files.filter((f) => f.endsWith('.txt'));
+
+  if (sessionNumber != null) {
+    const padded = String(sessionNumber).padStart(2, '0');
+    candidates = candidates.filter((f) => {
+      const m = f.match(/_S(\d+)_/);
+      return m && parseInt(m[1], 10) === sessionNumber;
+    });
+    void padded; // sessionNumber comparison via parseInt is the canonical check
+  } else {
+    candidates = candidates.filter((f) => f.endsWith('_session.txt'));
+  }
+
+  if (candidates.length === 0) return null;
+
+  let best = null;
+  let bestMtime = -Infinity;
+  for (const name of candidates) {
+    const fullPath = join(outputDir, name);
+    try {
+      const { mtimeMs } = statSync(fullPath);
+      if (mtimeMs > bestMtime) {
+        bestMtime = mtimeMs;
+        best = fullPath;
+      }
+    } catch {
+      // skip unreadable files
+    }
+  }
+  return best;
+}
+
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand() || interaction.commandName !== 'record') return;
   const sub = interaction.options.getSubcommand();
@@ -494,6 +541,48 @@ client.on('interactionCreate', async (interaction) => {
   }
 });
 
+client.on('interactionCreate', async (interaction) => {
+  if (!interaction.isChatInputCommand() || interaction.commandName !== 'recap') return;
+
+  if (!AI_SUMMARY || !AI_API_KEY) {
+    return interaction.reply({
+      content: 'AI summary is not configured. Set `ai_summary = true` and `ai_api_key` in config.toml.',
+      ephemeral: true,
+    });
+  }
+
+  const sessionNumber = interaction.options.getInteger('session') ?? null;
+
+  await interaction.deferReply();
+
+  const transcriptPath = findTranscriptFile(OUTPUT_DIR, sessionNumber);
+
+  if (!transcriptPath) {
+    const msg = sessionNumber != null
+      ? `No transcript found for session ${sessionNumber}.`
+      : 'No transcripts found.';
+    return interaction.followUp({ content: msg, ephemeral: true });
+  }
+
+  let content;
+  try {
+    content = readFileSync(transcriptPath, 'utf8');
+  } catch {
+    return interaction.followUp({ content: 'Could not read transcript file.', ephemeral: true });
+  }
+
+  const summary = await generateSummary(content);
+
+  if (!summary) {
+    return interaction.followUp({
+      content: 'AI summary is not configured. Set `ai_summary = true` and `ai_api_key` in config.toml.',
+      ephemeral: true,
+    });
+  }
+
+  await interaction.followUp({ content: `**Previously on...**\n\n${summary}` });
+});
+
 // --- Auto-join / auto-leave ---
 
 client.on('voiceStateUpdate', async (oldState, newState) => {
@@ -526,10 +615,10 @@ client.once('ready', async () => {
   try {
     for (const [guildId] of client.guilds.cache) {
       await rest.put(Routes.applicationGuildCommands(client.user.id, guildId), {
-        body: [recordCommand.toJSON(), transcriptCommand.toJSON()],
+        body: [recordCommand.toJSON(), transcriptCommand.toJSON(), recapCommand.toJSON()],
       });
     }
-    console.log('[bot] /record and /transcript slash commands registered');
+    console.log('[bot] /record, /transcript, and /recap slash commands registered');
   } catch (err) {
     console.error('[bot] command registration failed:', err.message);
   }

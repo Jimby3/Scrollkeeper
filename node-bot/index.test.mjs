@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { makeSessionId, writeWav, transcriptCommand, makeTranscriptFilename, makeSessionHeader, makeDailyFilename, appendToDaily, buildSummaryPrompt } from './index.js';
+import { makeSessionId, writeWav, transcriptCommand, makeTranscriptFilename, makeSessionHeader, makeDailyFilename, appendToDaily, buildSummaryPrompt, findTranscriptFile, recapCommand } from './index.js';
 
 test('makeSessionId returns ISO-like string with no colons', () => {
   const id = makeSessionId();
@@ -186,4 +186,105 @@ test('buildSummaryPrompt: messages array contains transcript as user content', (
   assert.equal(params.messages.length, 1);
   assert.equal(params.messages[0].role, 'user');
   assert.equal(params.messages[0].content, transcript);
+});
+
+// --- recapCommand ---
+
+test('recapCommand has correct name and description', () => {
+  const json = recapCommand.toJSON();
+  assert.equal(json.name, 'recap');
+  assert.ok(json.description.length > 0);
+});
+
+test('recapCommand has optional integer option named session', () => {
+  const json = recapCommand.toJSON();
+  const opt = (json.options ?? []).find((o) => o.name === 'session');
+  assert.ok(opt, 'session option should exist');
+  assert.equal(opt.type, 4 /* INTEGER */);
+  assert.equal(opt.required, false);
+});
+
+// --- findTranscriptFile ---
+
+test('findTranscriptFile: empty dir returns null', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'scrollkeeper-recap-'));
+  try {
+    assert.equal(findTranscriptFile(tmp, null), null);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('findTranscriptFile: nonexistent dir returns null', () => {
+  assert.equal(findTranscriptFile('/tmp/no-such-dir-scrollkeeper-9999', null), null);
+});
+
+test('findTranscriptFile: no sessionNumber returns most recently modified _session.txt', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'scrollkeeper-recap-'));
+  try {
+    const older = join(tmp, 'Stormhaven_S01_2026-01-01_session.txt');
+    const newer = join(tmp, 'Stormhaven_S02_2026-05-06_session.txt');
+    writeFileSync(older, 'session one');
+    writeFileSync(newer, 'session two');
+    // Force mtime so older is definitively older
+    const oldTime = new Date('2026-01-01T00:00:00Z');
+    const newTime = new Date('2026-05-06T00:00:00Z');
+    utimesSync(older, oldTime, oldTime);
+    utimesSync(newer, newTime, newTime);
+    assert.equal(findTranscriptFile(tmp, null), newer);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('findTranscriptFile: no sessionNumber ignores non-session .txt files', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'scrollkeeper-recap-'));
+  try {
+    const daily = join(tmp, 'Stormhaven_2026-05-06_daily.txt');
+    writeFileSync(daily, 'daily content');
+    assert.equal(findTranscriptFile(tmp, null), null);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('findTranscriptFile: sessionNumber matches by _S<nn>_ pattern', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'scrollkeeper-recap-'));
+  try {
+    const s04 = join(tmp, 'Stormhaven_S04_2026-05-06_session.txt');
+    const s05 = join(tmp, 'Stormhaven_S05_2026-05-07_session.txt');
+    writeFileSync(s04, 'session four');
+    writeFileSync(s05, 'session five');
+    assert.equal(findTranscriptFile(tmp, 4), s04);
+    assert.equal(findTranscriptFile(tmp, 5), s05);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('findTranscriptFile: sessionNumber with no match returns null', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'scrollkeeper-recap-'));
+  try {
+    writeFileSync(join(tmp, 'Stormhaven_S04_2026-05-06_session.txt'), 'session four');
+    assert.equal(findTranscriptFile(tmp, 99), null);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('findTranscriptFile: multiple matches for same session picks most recent', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'scrollkeeper-recap-'));
+  try {
+    const fileA = join(tmp, 'Campaign_S04_2026-05-01_session.txt');
+    const fileB = join(tmp, 'Campaign_S04_2026-05-06_session.txt');
+    writeFileSync(fileA, 'earlier run');
+    writeFileSync(fileB, 'later run');
+    const oldTime = new Date('2026-05-01T00:00:00Z');
+    const newTime = new Date('2026-05-06T00:00:00Z');
+    utimesSync(fileA, oldTime, oldTime);
+    utimesSync(fileB, newTime, newTime);
+    assert.equal(findTranscriptFile(tmp, 4), fileB);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
