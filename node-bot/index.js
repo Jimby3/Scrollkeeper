@@ -1,4 +1,4 @@
-import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
@@ -37,6 +37,8 @@ const DEBUG_AUDIO_DIR = cfg.debug_audio_dir
   ? resolve(__dirname, '..', cfg.debug_audio_dir)
   : null;
 const PYTHON_CMD = cfg.python ?? 'python3';
+const POST_TRANSCRIPT = cfg.post_transcript ?? false;
+const SAVE_AUDIO = cfg.save_audio ?? false;
 const TRANSCRIBE_INTERVAL_MS = 60_000;
 
 const SAMPLE_RATE = 48000;
@@ -44,7 +46,7 @@ const CHANNELS = 2;
 const SAMPLE_WIDTH = 2;
 const BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH;
 
-// --- Exported pure functions (used by tests) ---
+// --- Exported pure functions and command builders (used by tests) ---
 
 export function makeSessionId() {
   return new Date().toISOString().slice(0, 19).replace(/:/g, '-');
@@ -111,7 +113,7 @@ function startSession(channel) {
 }
 
 async function stopSession() {
-  if (!session) return;
+  if (!session) return null;
   clearInterval(session.timer);
   session.timer = null;
 
@@ -121,9 +123,31 @@ async function stopSession() {
     }
   }
 
+  const sessionDir = session.dir;
+  const transcriptPath = session.manifest.transcript_path;
   await runTranscribe(true);
-  console.log(`[session] stopped — transcript in ${session.manifest.transcript_path}`);
+  console.log(`[session] stopped — transcript in ${transcriptPath}`);
   session = null;
+
+  rmSync(sessionDir, { recursive: true, force: true });
+  console.log(`[session] cleaned up ${sessionDir}`);
+  return transcriptPath;
+}
+
+async function postTranscript(interaction, transcriptPath) {
+  if (!existsSync(transcriptPath)) return;
+  const content = readFileSync(transcriptPath, 'utf8');
+  const lines = content.split('\n').filter(Boolean);
+  let chunk = '';
+  for (const line of lines) {
+    if (chunk.length + line.length + 1 > 1900) {
+      await interaction.followUp({ content: '```\n' + chunk + '\n```' });
+      chunk = line;
+    } else {
+      chunk = chunk ? chunk + '\n' + line : line;
+    }
+  }
+  if (chunk) await interaction.followUp({ content: '```\n' + chunk + '\n```' });
 }
 
 function ensureUserInManifest(userId, username) {
@@ -131,7 +155,7 @@ function ensureUserInManifest(userId, username) {
   const sessionOffset = (Date.now() - session.startMs) / 1000;
   const pcmPath = join(session.dir, `${userId}.pcm`);
   const pcmStream = createWriteStream(pcmPath, { flags: 'a' });
-  session.users.set(userId, { username, sessionOffset, pcmStream });
+  session.users.set(userId, { username, sessionOffset, pcmStream, lastPcmEndMs: null });
   session.manifest.users.push({ user_id: userId, username, session_offset: sessionOffset });
   writeFileSync(
     join(session.dir, 'manifest.json'),
@@ -167,12 +191,26 @@ function attachAudioReceiver(channel) {
       end: { behavior: EndBehaviorType.AfterSilence, duration: 300 },
     });
     const encoder = new OpusEncoder(SAMPLE_RATE, CHANNELS);
-    const debugChunks = DEBUG_AUDIO_DIR ? [] : null;
+    const debugChunks = (DEBUG_AUDIO_DIR && SAVE_AUDIO) ? [] : null;
+    let isFirstPacket = true;
 
     opusStream.on('data', (pkt) => {
       try {
         const pcm = encoder.decode(pkt);
+        if (isFirstPacket) {
+          isFirstPacket = false;
+          if (user.lastPcmEndMs !== null) {
+            // Fill the silence gap between this turn and the previous one so
+            // that Whisper timestamps align with real wall-clock session time.
+            const gapMs = Math.min(Date.now() - user.lastPcmEndMs, 30_000);
+            if (gapMs > 20) {
+              const silentBytes = Math.round(gapMs / 1000 * BYTES_PER_SECOND);
+              user.pcmStream.write(Buffer.alloc(silentBytes, 0));
+            }
+          }
+        }
         user.pcmStream.write(pcm);
+        user.lastPcmEndMs = Date.now();
         if (debugChunks) debugChunks.push(pcm);
       } catch (_) {}
     });
@@ -256,6 +294,10 @@ const recordCommand = new SlashCommandBuilder()
     sub.setName('status').setDescription('Check if a session is being recorded'),
   );
 
+export const transcriptCommand = new SlashCommandBuilder()
+  .setName('transcript')
+  .setDescription('Post the current session transcript to this channel');
+
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand() || interaction.commandName !== 'record') return;
   const sub = interaction.options.getSubcommand();
@@ -280,8 +322,10 @@ client.on('interactionCreate', async (interaction) => {
     }
     await interaction.deferReply();
     leaveChannel(interaction.guildId);
-    await stopSession();
-    return interaction.editReply('Session complete. Transcript saved.');
+    const transcriptPath = await stopSession();
+    await interaction.editReply('Session complete. Transcript saved.');
+    if (POST_TRANSCRIPT && transcriptPath) await postTranscript(interaction, transcriptPath);
+    return;
   }
 
   if (sub === 'status') {
@@ -297,6 +341,26 @@ client.on('interactionCreate', async (interaction) => {
       ephemeral: true,
     });
   }
+});
+
+client.on('interactionCreate', async (interaction) => {
+  if (!interaction.isChatInputCommand() || interaction.commandName !== 'transcript') return;
+
+  if (!session) {
+    return interaction.reply({ content: 'Not currently recording.', ephemeral: true });
+  }
+
+  const transcriptPath = session.manifest.transcript_path;
+  if (!existsSync(transcriptPath)) {
+    return interaction.reply({
+      content: 'No transcript yet — recording has just started.',
+      ephemeral: true,
+    });
+  }
+
+  await interaction.deferReply();
+  await interaction.editReply("Here's what we have so far:");
+  await postTranscript(interaction, transcriptPath);
 });
 
 // --- Auto-join / auto-leave ---
@@ -331,10 +395,10 @@ client.once('ready', async () => {
   try {
     for (const [guildId] of client.guilds.cache) {
       await rest.put(Routes.applicationGuildCommands(client.user.id, guildId), {
-        body: [recordCommand.toJSON()],
+        body: [recordCommand.toJSON(), transcriptCommand.toJSON()],
       });
     }
-    console.log('[bot] /record slash commands registered');
+    console.log('[bot] /record and /transcript slash commands registered');
   } catch (err) {
     console.error('[bot] command registration failed:', err.message);
   }
