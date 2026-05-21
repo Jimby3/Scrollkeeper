@@ -234,3 +234,99 @@ class WikiClient:
         except Exception as e:
             log.error("update_page(%s) error: %s", path, e)
             return False
+
+
+def _session_link(session_filename: str, session_date: str, scrollkeeper_url: str) -> str:
+    url = f"{scrollkeeper_url.rstrip('/')}/session/{session_filename}"
+    return f"[{session_date}]({url})"
+
+
+def render_new_page(entity_type: str, entity: dict, session_filename: str,
+                    session_date: str, scrollkeeper_url: str) -> str:
+    """Render a full wiki page for a newly-seen entity."""
+    name = entity.get("name", "Unknown")
+    description = entity.get("description", "")
+    session_notes = entity.get("session_notes", "")
+    link = _session_link(session_filename, session_date, scrollkeeper_url)
+
+    if entity_type == "npc":
+        aliases = ", ".join(entity.get("aliases", [])) or "—"
+        role = entity.get("role", "unknown").capitalize()
+        quotes_md = ""
+        for q in entity.get("quotes", []):
+            quotes_md += f"\n> {q}\n"
+        return f"""# {name}
+
+**Type:** NPC · {role}
+**Aliases:** {aliases}
+
+## About
+
+{description}
+
+## Sessions Mentioned
+
+| Date | Transcript | Notes |
+|---|---|---|
+| {session_date} | {link} | {session_notes} |
+{"" if not quotes_md else f"## Quotes{quotes_md}"}"""
+
+    if entity_type == "location":
+        parent = entity.get("parent") or "—"
+        return f"""# {name}
+
+**Type:** Location
+**Region:** {parent}
+
+## About
+
+{description}
+
+## Sessions Mentioned
+
+| Date | Transcript | Notes |
+|---|---|---|
+| {session_date} | {link} | {session_notes} |"""
+
+    if entity_type == "item":
+        holder = entity.get("holder") or "—"
+        return f"""# {name}
+
+**Type:** Item
+**Current Holder:** {holder}
+
+## About
+
+{description}
+
+## Sessions Mentioned
+
+| Date | Transcript | Notes |
+|---|---|---|
+| {session_date} | {link} | {session_notes} |"""
+
+    if entity_type == "faction":
+        alignment = entity.get("alignment", "unknown").capitalize()
+        return f"""# {name}
+
+**Type:** Faction
+**Alignment:** {alignment}
+
+## About
+
+{description}
+
+## Sessions Mentioned
+
+| Date | Transcript | Notes |
+|---|---|---|
+| {session_date} | {link} | {session_notes} |"""
+
+    return f"# {name}\n\n{description}"
+
+
+def render_session_update(session_notes: str, session_filename: str,
+                          session_date: str, scrollkeeper_url: str) -> str:
+    """Render a short update block to append to an existing page."""
+    link = _session_link(session_filename, session_date, scrollkeeper_url)
+    return f"\n---\n*{session_date} · {link}*\n\n{session_notes}\n"

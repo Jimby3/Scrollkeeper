@@ -123,3 +123,58 @@ def test_wiki_client_update_page_success():
         ok = client.update_page(42, "npcs/theron", "Theron", "# Theron\n\nUpdated.", ["npc"])
 
     assert ok is True
+
+
+def test_render_new_page_npc_contains_key_sections():
+    from wiki_sync import render_new_page
+
+    entity = {
+        "name": "Theron",
+        "aliases": ["The Scarred One"],
+        "role": "ally",
+        "description": "A battle-hardened fighter with a scar across his left eye.",
+        "quotes": ["I don't negotiate with the dead."],
+        "session_notes": "Encountered at the Broken Barrel.",
+    }
+    page = render_new_page("npc", entity, "Stormhaven_2026-05-06.txt", "2026-05-06",
+                           scrollkeeper_url="http://localhost:3000")
+
+    assert "# Theron" in page
+    assert "The Scarred One" in page
+    assert "A battle-hardened fighter" in page
+    assert "I don't negotiate with the dead." in page
+    assert "2026-05-06" in page
+    assert "Stormhaven_2026-05-06.txt" in page
+
+
+def test_render_new_page_location_contains_key_sections():
+    from wiki_sync import render_new_page
+
+    entity = {
+        "name": "Stormhaven",
+        "parent": "The Ember Coast",
+        "description": "A fog-shrouded port city of 30,000 souls.",
+        "session_notes": "Party arrived by ship.",
+    }
+    page = render_new_page("location", entity, "session.txt", "2026-05-06",
+                           scrollkeeper_url="http://localhost:3000")
+
+    assert "# Stormhaven" in page
+    assert "The Ember Coast" in page
+    assert "fog-shrouded" in page
+
+
+def test_render_session_update_block():
+    from wiki_sync import render_session_update
+
+    block = render_session_update(
+        session_notes="Theron revealed he knows the Obsidian Hand.",
+        session_filename="Stormhaven_2026-05-13.txt",
+        session_date="2026-05-13",
+        scrollkeeper_url="http://localhost:3000",
+    )
+
+    assert "2026-05-13" in block
+    assert "Obsidian Hand" in block
+    assert "Stormhaven_2026-05-13.txt" in block
+    assert block.startswith("\n---")
