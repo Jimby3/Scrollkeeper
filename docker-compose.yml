@@ -1,0 +1,52 @@
+services:
+  bot:
+    build: .
+    command: node node-bot/index.js
+    restart: unless-stopped
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - ./transcripts:/app/transcripts
+      - ./recordings:/app/recordings
+      - model-cache:/root/.cache
+    depends_on:
+      - web
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 8G
+        reservations:
+          cpus: "2"
+          memory: 4G
+
+  web:
+    build: .
+    command: uvicorn web:app --host 0.0.0.0 --port 8000
+    restart: unless-stopped
+    ports:
+      - "3000:8000"
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - ./transcripts:/app/transcripts
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
+
+  wikijs:
+    image: requarks/wiki:2
+    environment:
+      DB_TYPE: sqlite
+      DB_FILEPATH: /wiki/db/wiki.db
+    volumes:
+      - wiki-db:/wiki/db
+    ports:
+      - "3001:3000"
+    restart: unless-stopped
+
+volumes:
+  transcripts:
+  recordings:
+  model-cache:
+  wiki-db:
