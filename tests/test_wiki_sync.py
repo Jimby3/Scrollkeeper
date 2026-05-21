@@ -65,3 +65,61 @@ def test_extract_entities_returns_empty_on_claude_failure(tmp_path):
         result = extract_entities(transcript)
 
     assert result == {"npcs": [], "locations": [], "items": [], "factions": []}
+
+
+def _mock_response(data: dict, status: int = 200):
+    mock = MagicMock()
+    mock.status_code = status
+    mock.json.return_value = data
+    mock.raise_for_status = MagicMock()
+    return mock
+
+
+def test_wiki_client_get_page_found():
+    from wiki_sync import WikiClient
+
+    client = WikiClient("http://wikijs:3000", "test-key")
+    page_data = {"data": {"pages": {"singleByPath": {"id": 42, "title": "Theron", "content": "# Theron"}}}}
+
+    with patch("wiki_sync.requests.post", return_value=_mock_response(page_data)):
+        page = client.get_page("npcs/theron")
+
+    assert page is not None
+    assert page["id"] == 42
+    assert page["title"] == "Theron"
+
+
+def test_wiki_client_get_page_not_found():
+    from wiki_sync import WikiClient
+
+    client = WikiClient("http://wikijs:3000", "test-key")
+    page_data = {"data": {"pages": {"singleByPath": None}}}
+
+    with patch("wiki_sync.requests.post", return_value=_mock_response(page_data)):
+        page = client.get_page("npcs/nobody")
+
+    assert page is None
+
+
+def test_wiki_client_create_page_success():
+    from wiki_sync import WikiClient
+
+    client = WikiClient("http://wikijs:3000", "test-key")
+    resp_data = {"data": {"pages": {"create": {"responseResult": {"succeeded": True, "errorCode": 0, "message": ""}}}}}
+
+    with patch("wiki_sync.requests.post", return_value=_mock_response(resp_data)):
+        ok = client.create_page("npcs/theron", "Theron", "# Theron\n\nA fighter.", ["npc"])
+
+    assert ok is True
+
+
+def test_wiki_client_update_page_success():
+    from wiki_sync import WikiClient
+
+    client = WikiClient("http://wikijs:3000", "test-key")
+    resp_data = {"data": {"pages": {"update": {"responseResult": {"succeeded": True, "errorCode": 0, "message": ""}}}}}
+
+    with patch("wiki_sync.requests.post", return_value=_mock_response(resp_data)):
+        ok = client.update_page(42, "npcs/theron", "Theron", "# Theron\n\nUpdated.", ["npc"])
+
+    assert ok is True

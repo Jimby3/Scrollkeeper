@@ -127,3 +127,110 @@ def extract_entities(transcript_path: Path) -> dict:
              npc_count, loc_count,
              len(entities.get("items", [])), len(entities.get("factions", [])))
     return entities
+
+
+_GQL_GET_PAGE = """
+query GetPage($path: String!, $locale: String!) {
+  pages {
+    singleByPath(path: $path, locale: $locale) {
+      id
+      title
+      content
+    }
+  }
+}
+"""
+
+_GQL_CREATE_PAGE = """
+mutation CreatePage($content: String!, $path: String!, $title: String!, $tags: [String]!) {
+  pages {
+    create(
+      content: $content
+      description: ""
+      editor: "markdown"
+      isPublished: true
+      isPrivate: false
+      locale: "en"
+      path: $path
+      tags: $tags
+      title: $title
+    ) {
+      responseResult { succeeded errorCode message }
+    }
+  }
+}
+"""
+
+_GQL_UPDATE_PAGE = """
+mutation UpdatePage($id: Int!, $content: String!, $path: String!, $title: String!, $tags: [String]!) {
+  pages {
+    update(
+      id: $id
+      content: $content
+      description: ""
+      editor: "markdown"
+      isPublished: true
+      isPrivate: false
+      locale: "en"
+      path: $path
+      tags: $tags
+      title: $title
+    ) {
+      responseResult { succeeded errorCode message }
+    }
+  }
+}
+"""
+
+
+class WikiClient:
+    def __init__(self, url: str, api_key: str):
+        self._endpoint = f"{url.rstrip('/')}/graphql"
+        self._headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+
+    def _gql(self, query: str, variables: dict) -> dict:
+        resp = requests.post(
+            self._endpoint,
+            json={"query": query, "variables": variables},
+            headers=self._headers,
+            timeout=15,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def get_page(self, path: str) -> dict | None:
+        """Return page dict {id, title, content} or None if not found."""
+        try:
+            data = self._gql(_GQL_GET_PAGE, {"path": path, "locale": "en"})
+            return data["data"]["pages"]["singleByPath"]
+        except Exception as e:
+            log.warning("get_page(%s) failed: %s", path, e)
+            return None
+
+    def create_page(self, path: str, title: str, content: str, tags: list[str]) -> bool:
+        try:
+            data = self._gql(_GQL_CREATE_PAGE,
+                             {"path": path, "title": title, "content": content, "tags": tags})
+            result = data["data"]["pages"]["create"]["responseResult"]
+            if not result["succeeded"]:
+                log.error("create_page failed: %s (code %s)", result["message"], result["errorCode"])
+            return bool(result["succeeded"])
+        except Exception as e:
+            log.error("create_page(%s) error: %s", path, e)
+            return False
+
+    def update_page(self, page_id: int, path: str, title: str, content: str, tags: list[str]) -> bool:
+        try:
+            data = self._gql(_GQL_UPDATE_PAGE,
+                             {"id": page_id, "path": path, "title": title,
+                              "content": content, "tags": tags})
+            result = data["data"]["pages"]["update"]["responseResult"]
+            if not result["succeeded"]:
+                log.error("update_page failed: %s (code %s)", result["message"], result["errorCode"])
+            return bool(result["succeeded"])
+        except Exception as e:
+            log.error("update_page(%s) error: %s", path, e)
+            return False
