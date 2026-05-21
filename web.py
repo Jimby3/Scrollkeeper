@@ -305,6 +305,11 @@ async def session_view(request: Request, filename: str):
     total_lines = sum(s["count"] for s in speakers.values())
     summary_path = path.parent / f"{path.stem}.summary.txt"
     summary = summary_path.read_text(encoding="utf-8").strip() if summary_path.exists() else None
+    import json as _json_mod
+    session_stats = compute_stats([path])
+    session_word_counts_json = _json_mod.dumps(session_stats["word_counts"])
+    stopwords_json = _json_mod.dumps(list(_STOPWORDS))
+    colors_json = _json_mod.dumps(_COLORS)
     return templates.TemplateResponse(request, "session.html", {
         "filename": safe,
         "title": format_title(safe),
@@ -317,6 +322,11 @@ async def session_view(request: Request, filename: str):
             "end": last_time,
         },
         "summary": summary,
+        "session_word_counts_json": session_word_counts_json,
+        "stopwords_json": stopwords_json,
+        "_colors_json": colors_json,
+        "sessions_for_scope": get_sessions(),
+        "session_filename": safe,
     })
 
 
