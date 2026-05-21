@@ -320,6 +320,57 @@ async def session_view(request: Request, filename: str):
     })
 
 
+@app.get("/stats", response_class=HTMLResponse)
+async def stats_view(request: Request):
+    import json as _json
+    files = sorted(
+        (f for f in TRANSCRIPTS_DIR.iterdir() if _is_session(f)),
+        key=lambda p: p.stat().st_mtime,
+    ) if TRANSCRIPTS_DIR.exists() else []
+    stats = compute_stats(files)
+    return templates.TemplateResponse(request, "stats.html", {
+        "stats": stats,
+        "word_counts_json": _json.dumps(stats["word_counts"]),
+        "stopwords_json": _json.dumps(list(_STOPWORDS)),
+        "_colors_json": _json.dumps(_COLORS),
+        "sessions_for_scope": get_sessions(),
+    })
+
+
+@app.post("/ask", response_class=HTMLResponse)
+async def ask(request: Request):
+    import subprocess
+    form = await request.form()
+    question = str(form.get("question", "")).strip()
+    scope = str(form.get("scope", "all"))
+
+    if not question:
+        return HTMLResponse('<p class="ask-error">Please enter a question.</p>')
+
+    context = build_context(scope)
+    if not context:
+        return HTMLResponse('<p class="ask-error">No transcripts available for that scope.</p>')
+
+    prompt = (
+        f"{context}\n\n"
+        f"Answer this question about the transcript(s): {question}"
+    )
+
+    try:
+        result = subprocess.run(
+            ["claude", "--permissive-prompt", "-p", prompt],
+            capture_output=True, text=True, timeout=60,
+        )
+        answer = result.stdout.strip() or result.stderr.strip() or "No response received."
+    except FileNotFoundError:
+        answer = "Claude CLI not available on this server."
+    except subprocess.TimeoutExpired:
+        answer = "Request timed out. Try a more specific question or narrower scope."
+
+    safe_answer = _html.escape(answer).replace("\n", "<br>")
+    return HTMLResponse(f'<div class="ask-answer">{safe_answer}</div>')
+
+
 from urllib.parse import quote as _url_quote
 templates.env.globals.update(speaker_color=speaker_color, highlight=highlight)
 templates.env.filters["urlencode"] = lambda s: _url_quote(str(s), safe="")

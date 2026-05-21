@@ -1,0 +1,176 @@
+{% extends "base.html" %}
+{% block title %}Stats — Scrollkeeper{% endblock %}
+{% block content %}
+<div class="stats-header">
+  <h1>Campaign Stats</h1>
+  <div class="stat-chips">
+    <span class="stat-chip">{{ stats.totals.sessions }} sessions</span>
+    <span class="stat-chip">{{ stats.totals.lines }} lines</span>
+    <span class="stat-chip">{{ stats.totals.speakers }} speakers</span>
+  </div>
+</div>
+
+<section class="stats-section">
+  <h2>Words</h2>
+  <div class="viz-controls">
+    <div class="viz-toggle">
+      <button class="viz-btn active" onclick="setMode('cloud')">Cloud</button>
+      <button class="viz-btn" onclick="setMode('ranked')">Ranked</button>
+      <button class="viz-btn" onclick="setMode('grid')">Speaker Grid</button>
+    </div>
+    <label class="stopword-toggle">
+      <input type="checkbox" id="stopword-cb" checked onchange="render()">
+      Hide common words
+    </label>
+  </div>
+
+  <div id="viz-cloud" class="viz-panel word-cloud"></div>
+
+  <div id="viz-ranked" class="viz-panel" style="display:none">
+    <table class="ranked-table">
+      <thead><tr><th onclick="sortRanked('word')">Word</th><th onclick="sortRanked('count')">Count</th><th>Frequency</th></tr></thead>
+      <tbody id="ranked-body"></tbody>
+    </table>
+  </div>
+
+  <div id="viz-grid" class="viz-panel" style="display:none">
+    <div id="speaker-grid"></div>
+  </div>
+
+  <script>
+    const WORD_DATA = {{ word_counts_json | safe }};
+    const STOPWORDS = new Set({{ stopwords_json | safe }});
+    const _COLORS = {{ _colors_json | safe }};
+    let currentMode = 'cloud';
+    let rankSortCol = 'count';
+
+    function filteredWords() {
+      const hideStop = document.getElementById('stopword-cb').checked;
+      return Object.entries(WORD_DATA)
+        .filter(([w]) => !hideStop || !STOPWORDS.has(w))
+        .sort((a, b) => b[1].total - a[1].total);
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      document.querySelectorAll('.viz-btn').forEach(b => b.classList.remove('active'));
+      event.target.classList.add('active');
+      document.querySelectorAll('.viz-panel').forEach(p => p.style.display = 'none');
+      document.getElementById('viz-' + mode).style.display = '';
+      render();
+    }
+
+    function render() {
+      if (currentMode === 'cloud') renderCloud();
+      else if (currentMode === 'ranked') renderRanked();
+      else renderGrid();
+    }
+
+    function renderCloud() {
+      const words = filteredWords().slice(0, 80);
+      if (!words.length) { document.getElementById('viz-cloud').innerHTML = '<p class="dim">No data.</p>'; return; }
+      const maxCount = words[0][1].total;
+      const minCount = words[words.length - 1][1].total;
+      const el = document.getElementById('viz-cloud');
+      el.innerHTML = words.map(([word, data]) => {
+        const t = maxCount === minCount ? 1 : (data.total - minCount) / (maxCount - minCount);
+        const size = (0.8 + t * 1.8).toFixed(2);
+        const rot = ((word.charCodeAt(0) * 7 + word.charCodeAt(word.length-1) * 13) % 17 - 8);
+        return `<a href="/?q=${encodeURIComponent(word)}" class="cloud-word"
+          style="font-size:${size}rem;transform:rotate(${rot}deg)"
+          title="${word}: ${data.total}">${word}</a>`;
+      }).join('');
+    }
+
+    function renderRanked() {
+      const words = filteredWords();
+      const maxCount = words.length ? words[0][1].total : 1;
+      const sorted = rankSortCol === 'word'
+        ? [...words].sort((a,b) => a[0].localeCompare(b[0]))
+        : words;
+      const tbody = document.getElementById('ranked-body');
+      tbody.innerHTML = sorted.map(([word, data]) => {
+        const pct = (data.total / maxCount * 100).toFixed(1);
+        return `<tr>
+          <td><a href="/?q=${encodeURIComponent(word)}">${word}</a></td>
+          <td>${data.total}</td>
+          <td><div class="freq-bar" style="width:${pct}%"></div></td>
+        </tr>`;
+      }).join('');
+    }
+
+    function sortRanked(col) { rankSortCol = col; renderRanked(); }
+
+    function renderGrid() {
+      const words = filteredWords().slice(0, 30);
+      const speakers = [...new Set(Object.values(WORD_DATA).flatMap(d => Object.keys(d.by_speaker)))];
+      if (!words.length || !speakers.length) { document.getElementById('speaker-grid').innerHTML = '<p class="dim">No data.</p>'; return; }
+      const maxCell = Math.max(...words.flatMap(([,d]) => speakers.map(s => d.by_speaker[s] || 0)));
+      let html = `<div class="sg-wrap" style="grid-template-columns: 8rem repeat(${speakers.length}, 1fr)">`;
+      html += '<div class="sg-header"></div>';
+      speakers.forEach(s => {
+        const color = _COLORS[Math.abs(s.split('').reduce((a,c)=>a+c.charCodeAt(0),0)) % _COLORS.length];
+        html += `<div class="sg-header" style="color:${color}">${s}</div>`;
+      });
+      words.forEach(([word, data]) => {
+        html += `<div class="sg-word"><a href="/?q=${encodeURIComponent(word)}">${word}</a></div>`;
+        speakers.forEach(s => {
+          const count = data.by_speaker[s] || 0;
+          const opacity = maxCell > 0 ? (count / maxCell) : 0;
+          html += `<div class="sg-cell" style="background:rgba(123,104,238,${opacity.toFixed(2)})" title="${s}: ${count}">${count || ''}</div>`;
+        });
+      });
+      html += '</div>';
+      document.getElementById('speaker-grid').innerHTML = html;
+    }
+
+    render();
+  </script>
+</section>
+
+<section class="stats-section">
+  <h2>Speakers</h2>
+  <div class="speaker-leaderboard">
+    {% for name, info in stats.speakers.items() %}
+    <div class="lb-row">
+      <span class="lb-name" style="color: {{ info.color }}">{{ name | e }}</span>
+      <span class="lb-stat">{{ info.lines }} lines</span>
+      <span class="lb-stat">{{ info.words }} words</span>
+      <span class="lb-stat">{{ info.sessions }} session{{ 's' if info.sessions != 1 }}</span>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="stats-section">
+  <h2>Session Activity</h2>
+  <div class="activity-chart">
+    {% set max_lines = stats.sessions | map(attribute='lines') | max | default(1) %}
+    {% for s in stats.sessions %}
+    <div class="activity-bar-wrap" title="{{ s.title }}: {{ s.lines }} lines">
+      <div class="activity-bar" style="height: {{ (s.lines / max_lines * 100) | int }}%"></div>
+      <a href="/session/{{ s.filename | urlencode }}" class="activity-label">{{ s.title | truncate(12, True, '') }}</a>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="stats-section">
+  <h2>Ask Claude</h2>
+  <div class="ask-panel">
+    <form hx-post="/ask" hx-target="#ask-response" hx-swap="innerHTML" hx-indicator=".ask-submit">
+      <div class="ask-row">
+        <input class="ask-input" type="text" name="question" placeholder="Ask anything about your sessions…" autocomplete="off">
+        <select class="ask-scope" name="scope">
+          <option value="all">All sessions</option>
+          {% for s in sessions_for_scope %}
+          <option value="{{ s.filename | e }}">{{ s.title | e }}</option>
+          {% endfor %}
+        </select>
+        <button class="ask-submit" type="submit">Ask</button>
+      </div>
+    </form>
+    <div id="ask-response"></div>
+  </div>
+</section>
+{% endblock %}
