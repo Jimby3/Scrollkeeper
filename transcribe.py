@@ -206,17 +206,58 @@ def run(session_dir: Path, model_name: str, final: bool = False,
     return len(new_segments)
 
 
+def worker_loop(model_name: str, device: str = "cpu", num_workers: int = 6) -> None:
+    model = _get_model(model_name, device=device, num_workers=num_workers)
+    print(json.dumps({"ready": True}), flush=True)
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as e:
+            print(json.dumps({"status": "error", "message": f"invalid JSON: {e}"}), flush=True)
+            continue
+        session_dir = Path(msg["session_dir"])
+        final = bool(msg.get("final", False))
+        try:
+            n = run(session_dir, model_name=model_name, final=final, device=device)
+            print(json.dumps({"status": "ok", "segments": n}), flush=True)
+        except Exception as e:
+            log.error("run() failed: %s", e)
+            print(json.dumps({"status": "error", "message": str(e)}), flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Transcribe a recording session directory")
-    parser.add_argument("session_dir", help="Path to session directory containing manifest.json")
     parser.add_argument(
-        "--final",
-        action="store_true",
-        help="Final pass: process all remaining audio regardless of chunk size",
+        "session_dir",
+        nargs="?",
+        help="Path to session directory (omit when using --worker)",
     )
-    parser.add_argument("--model", default="large-v3-turbo", help="Whisper model name")
+    parser.add_argument("--final", action="store_true")
+    parser.add_argument("--model", default="large-v3-turbo")
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=6,
+        dest="num_workers",
+        help="Number of concurrent Whisper workers (default: 6)",
+    )
+    parser.add_argument(
+        "--worker",
+        action="store_true",
+        help="Run as persistent worker: read JSON requests from stdin, write acks to stdout",
+    )
     args = parser.parse_args()
-    run(Path(args.session_dir), model_name=args.model, final=args.final)
+
+    if args.worker:
+        worker_loop(args.model, device=args.device, num_workers=args.num_workers)
+    else:
+        if not args.session_dir:
+            parser.error("session_dir is required unless --worker is specified")
+        run(Path(args.session_dir), model_name=args.model, final=args.final, device=args.device)
 
 
 if __name__ == "__main__":

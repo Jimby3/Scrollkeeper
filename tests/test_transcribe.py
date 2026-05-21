@@ -219,3 +219,50 @@ def test_run_processes_multiple_users_in_parallel(tmp_path):
 
     assert MockModel.return_value.transcribe.call_count == 2
     assert isinstance(n, int)
+
+
+def test_worker_loop_sends_ready_then_ok(tmp_path, capsys, monkeypatch):
+    import io as _io
+    transcript_path = tmp_path / "session.txt"
+    manifest = {
+        "session_id": "test",
+        "transcript_path": str(transcript_path),
+        "whisper_model": "large-v3",
+        "start_ms": 1_700_000_000_000,
+        "users": [{"user_id": "111", "username": "Alice", "session_offset": 0.0}],
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "111.pcm").write_bytes(bytes(BYTES_PER_SECOND * 6))
+
+    request = json.dumps({"session_dir": str(tmp_path), "final": True}) + "\n"
+    monkeypatch.setattr("sys.stdin", _io.StringIO(request))
+
+    from transcribe import worker_loop
+    with patch("transcribe.WhisperModel") as MockModel:
+        MockModel.return_value.transcribe.return_value = (iter([]), MagicMock())
+        worker_loop("large-v3")
+
+    captured = capsys.readouterr()
+    lines = [l for l in captured.out.strip().split("\n") if l]
+    assert len(lines) == 2
+    assert json.loads(lines[0]) == {"ready": True}
+    result = json.loads(lines[1])
+    assert result["status"] == "ok"
+    assert "segments" in result
+
+
+def test_worker_loop_returns_error_on_bad_json(tmp_path, capsys, monkeypatch):
+    import io as _io
+    monkeypatch.setattr("sys.stdin", _io.StringIO("not-json\n"))
+
+    from transcribe import worker_loop
+    with patch("transcribe.WhisperModel") as MockModel:
+        MockModel.return_value.transcribe.return_value = (iter([]), MagicMock())
+        worker_loop("large-v3")
+
+    captured = capsys.readouterr()
+    lines = [l for l in captured.out.strip().split("\n") if l]
+    assert len(lines) == 2  # {"ready": true} + error line
+    assert json.loads(lines[0]) == {"ready": True}
+    err = json.loads(lines[1])
+    assert err["status"] == "error"
