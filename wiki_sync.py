@@ -330,3 +330,73 @@ def render_session_update(session_notes: str, session_filename: str,
     """Render a short update block to append to an existing page."""
     link = _session_link(session_filename, session_date, scrollkeeper_url)
     return f"\n---\n*{session_date} · {link}*\n\n{session_notes}\n"
+
+
+_ENTITY_TYPE_CONFIG = {
+    "npc":      {"path_prefix": "npcs",      "tags": ["npc"]},
+    "location": {"path_prefix": "locations", "tags": ["location"]},
+    "item":     {"path_prefix": "items",     "tags": ["item"]},
+    "faction":  {"path_prefix": "factions",  "tags": ["faction"]},
+}
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def upsert_entity(client: WikiClient, entity_type: str, entity: dict,
+                  session_filename: str, session_date: str, scrollkeeper_url: str) -> None:
+    cfg = _ENTITY_TYPE_CONFIG.get(entity_type)
+    if not cfg:
+        return
+    name = entity.get("name", "").strip()
+    if not name:
+        return
+
+    path = f"{cfg['path_prefix']}/{_slug(name)}"
+    existing = client.get_page(path)
+
+    if existing is None:
+        content = render_new_page(entity_type, entity, session_filename,
+                                  session_date, scrollkeeper_url)
+        ok = client.create_page(path, name, content, cfg["tags"])
+        log.info("%s page '%s': %s", "created" if ok else "FAILED to create", name, path)
+    else:
+        session_notes = entity.get("session_notes", "")
+        update_block = render_session_update(session_notes, session_filename,
+                                             session_date, scrollkeeper_url)
+        new_content = existing["content"] + update_block
+        ok = client.update_page(existing["id"], path, name, new_content, cfg["tags"])
+        log.info("%s page '%s': %s", "updated" if ok else "FAILED to update", name, path)
+
+
+def sync_session(transcript_path: Path, wiki_cfg: dict) -> None:
+    client = WikiClient(wiki_cfg["url"], wiki_cfg["api_key"])
+    scrollkeeper_url = wiki_cfg.get("scrollkeeper_url", "")
+    session_filename = transcript_path.name
+    session_date = session_filename[:10] if len(session_filename) >= 10 else "unknown"
+
+    entities = extract_entities(transcript_path)
+
+    type_map = [("npc", "npcs"), ("location", "locations"),
+                ("item", "items"), ("faction", "factions")]
+    for entity_type, key in type_map:
+        for entity in entities.get(key, []):
+            upsert_entity(client, entity_type, entity, session_filename,
+                          session_date, scrollkeeper_url)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Sync session transcript entities to Wiki.js")
+    parser.add_argument("transcript", help="Path to the session transcript file")
+    args = parser.parse_args()
+
+    wiki_cfg = load_wiki_config()
+    if not wiki_cfg:
+        sys.exit(0)
+
+    sync_session(Path(args.transcript), wiki_cfg)
+
+
+if __name__ == "__main__":
+    main()

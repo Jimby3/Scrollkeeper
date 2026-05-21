@@ -178,3 +178,67 @@ def test_render_session_update_block():
     assert "Obsidian Hand" in block
     assert "Stormhaven_2026-05-13.txt" in block
     assert block.startswith("\n---")
+
+
+def test_upsert_entity_creates_when_page_missing():
+    from wiki_sync import WikiClient, upsert_entity
+
+    client = MagicMock(spec=WikiClient)
+    client.get_page.return_value = None
+    client.create_page.return_value = True
+
+    entity = {"name": "Theron", "aliases": [], "role": "ally",
+              "description": "A fighter.", "quotes": [], "session_notes": "Met him."}
+    upsert_entity(client, "npc", entity, "session.txt", "2026-05-06",
+                  scrollkeeper_url="http://localhost:3000")
+
+    client.get_page.assert_called_once_with("npcs/theron")
+    client.create_page.assert_called_once()
+    client.update_page.assert_not_called()
+
+
+def test_upsert_entity_updates_when_page_exists():
+    from wiki_sync import WikiClient, upsert_entity
+
+    client = MagicMock(spec=WikiClient)
+    client.get_page.return_value = {"id": 42, "title": "Theron", "content": "# Theron\n\nA fighter."}
+    client.update_page.return_value = True
+
+    entity = {"name": "Theron", "aliases": [], "role": "ally",
+              "description": "A fighter.", "quotes": [], "session_notes": "Fought the dragon."}
+    upsert_entity(client, "npc", entity, "session2.txt", "2026-05-13",
+                  scrollkeeper_url="http://localhost:3000")
+
+    client.get_page.assert_called_once_with("npcs/theron")
+    client.create_page.assert_not_called()
+    update_call = client.update_page.call_args
+    assert "Fought the dragon" in update_call[0][3]  # content arg
+
+
+def test_sync_session_calls_upsert_for_each_entity(tmp_path):
+    from wiki_sync import sync_session
+
+    transcript = tmp_path / "Stormhaven_2026-05-06.txt"
+    transcript.write_text("[Theron 00:01:00]: We go north.")
+
+    entities = {
+        "npcs": [{"name": "Theron", "aliases": [], "role": "ally",
+                  "description": "A fighter.", "quotes": [], "session_notes": "Led north."}],
+        "locations": [{"name": "Stormhaven", "parent": None, "description": "A city.",
+                       "session_notes": "Party departed."}],
+        "items": [],
+        "factions": [],
+    }
+    wiki_cfg = {"url": "http://wikijs:3000", "api_key": "key",
+                "scrollkeeper_url": "http://localhost:3000"}
+
+    with patch("wiki_sync.extract_entities", return_value=entities), \
+         patch("wiki_sync.WikiClient") as MockClient:
+        mock_client = MagicMock()
+        mock_client.get_page.return_value = None
+        mock_client.create_page.return_value = True
+        MockClient.return_value = mock_client
+
+        sync_session(transcript, wiki_cfg)
+
+    assert mock_client.create_page.call_count == 2  # 1 NPC + 1 location
