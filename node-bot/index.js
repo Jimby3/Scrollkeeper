@@ -1,6 +1,7 @@
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { spawn } from 'child_process';
+import { createInterface } from 'readline';
 import { fileURLToPath } from 'url';
 
 import {
@@ -30,7 +31,7 @@ const CONFIG_PATH = resolve(__dirname, '..', 'config.toml');
 const cfg = TOML.parse(readFileSync(CONFIG_PATH, 'utf8'));
 const TOKEN = cfg.token;
 const TARGET_CHANNEL = cfg.target_channel ?? 'Sessions';
-const WHISPER_MODEL = cfg.whisper_model ?? 'large-v3';
+const WHISPER_MODEL = cfg.whisper_model ?? 'large-v3-turbo';
 const OUTPUT_DIR = resolve(__dirname, '..', cfg.output_dir ?? './transcripts');
 const RECORDINGS_DIR = resolve(__dirname, '..', cfg.recordings_dir ?? './recordings');
 const DEBUG_AUDIO_DIR = cfg.debug_audio_dir
@@ -42,7 +43,7 @@ const SAVE_AUDIO = cfg.save_audio ?? false;
 const CAMPAIGN = cfg.campaign ?? null;
 const SESSION_NUMBER = cfg.session_number != null ? Number(cfg.session_number) : null;
 const AI_SUMMARY = cfg.ai_summary ?? false;
-const TRANSCRIBE_INTERVAL_MS = 60_000;
+const TRANSCRIBE_INTERVAL_MS = (cfg.transcribe_interval_secs ?? 15) * 1000;
 
 const SAMPLE_RATE = 48000;
 const CHANNELS = 2;
@@ -96,8 +97,8 @@ export function makeSessionHeader(campaign, sessionNumber, dateStr) {
 }
 
 export function makeDailyFilename(campaign, dateStr) {
-  if (campaign) return `${campaign}_${dateStr}_daily.txt`;
-  return `${dateStr}_daily.txt`;
+  if (campaign) return `${campaign}_${dateStr}.txt`;
+  return `${dateStr}.txt`;
 }
 
 export function appendToDaily(transcriptPath, dailyPath) {
@@ -151,7 +152,7 @@ async function generateSummary(transcriptContent) {
 }
 
 // --- Bot state ---
-// session: null | { id, dir, startMs, users: Map, timer, manifest, transcribeRunning }
+// session: null | { id, dir, startMs, users: Map, timer, manifest, transcribeRunning, worker, workerSend }
 let session = null;
 
 // --- Discord client ---
@@ -161,26 +162,31 @@ const client = new Client({
 
 // --- Session lifecycle ---
 
-function startSession(channel) {
+async function startSession(channel) {
   const id = makeSessionId();
   const dir = join(RECORDINGS_DIR, id);
   mkdirSync(dir, { recursive: true });
   mkdirSync(OUTPUT_DIR, { recursive: true });
 
-  const dateStr = new Date().toISOString().slice(0, 10);
-  const filenameOverride = makeTranscriptFilename(CAMPAIGN, SESSION_NUMBER, dateStr);
-  const transcriptFilename = filenameOverride ?? `${id}_session.txt`;
-  const transcriptPath = join(OUTPUT_DIR, transcriptFilename);
+  const now = new Date();
+  const dateStr = now.toISOString().slice(0, 10);
+  const transcriptPath = join(OUTPUT_DIR, makeDailyFilename(CAMPAIGN, dateStr));
 
-  const header = makeSessionHeader(CAMPAIGN, SESSION_NUMBER, dateStr);
-  if (header !== null) {
-    writeFileSync(transcriptPath, header);
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const dailyHasContent = existsSync(transcriptPath) && statSync(transcriptPath).size > 0;
+  appendFileSync(transcriptPath, `${dailyHasContent ? '\n' : ''}--- Session ${hh}:${mm} ---\n`, 'utf8');
+
+  const campaignHeader = makeSessionHeader(CAMPAIGN, SESSION_NUMBER, dateStr);
+  if (campaignHeader !== null) {
+    appendFileSync(transcriptPath, campaignHeader, 'utf8');
   }
 
   const manifest = {
     session_id: id,
     transcript_path: transcriptPath,
     whisper_model: WHISPER_MODEL,
+    start_ms: now.getTime(),
     users: [],
   };
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
@@ -193,11 +199,50 @@ function startSession(channel) {
     timer: null,
     manifest,
     transcribeRunning: false,
+    worker: null,
+    workerSend: null,
   };
 
   attachAudioReceiver(channel);
-  session.timer = setInterval(() => runTranscribe(false), TRANSCRIBE_INTERVAL_MS);
+
+  // Spawn persistent transcription worker — model loads once for the session.
+  const scriptPath = resolve(__dirname, '..', 'transcribe.py');
+  const workerProc = spawn(PYTHON_CMD, [scriptPath, '--worker', '--model', WHISPER_MODEL], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  session.worker = workerProc;
+
+  const pending = [];
+  const rl = createInterface({ input: workerProc.stdout, crlfDelay: Infinity });
+
+  let readyResolve;
+  const readyPromise = new Promise((res) => { readyResolve = res; });
+
+  rl.on('line', (line) => {
+    try {
+      const msg = JSON.parse(line);
+      if (msg.ready) { readyResolve(); return; }
+      const resolve = pending.shift();
+      if (resolve) resolve(msg);
+    } catch (_) {}
+  });
+
+  workerProc.on('exit', (code) => {
+    if (session?.worker === workerProc) {
+      if (code !== 0) console.error('[worker] exited unexpectedly with code', code);
+      session.worker = null;
+      session.workerSend = null;
+    }
+  });
+
+  session.workerSend = (msg) => new Promise((resolve) => {
+    pending.push(resolve);
+    workerProc.stdin.write(JSON.stringify(msg) + '\n');
+  });
+
+  await readyPromise;
   console.log(`[session] started — ${id}`);
+  session.timer = setInterval(() => runTranscribe(false), TRANSCRIBE_INTERVAL_MS);
 }
 
 async function stopSession() {
@@ -213,18 +258,21 @@ async function stopSession() {
 
   const sessionDir = session.dir;
   const transcriptPath = session.manifest.transcript_path;
-  await runTranscribe(true);
-  console.log(`[session] stopped — transcript in ${transcriptPath}`);
 
-  const dateStr = new Date().toISOString().slice(0, 10);
-  const dailyPath = join(OUTPUT_DIR, makeDailyFilename(CAMPAIGN, dateStr));
-  try {
-    appendToDaily(transcriptPath, dailyPath);
-    console.log(`[session] daily transcript → ${dailyPath}`);
-  } catch (err) {
-    console.warn(`[session] failed to update daily transcript: ${err.message}`);
+  if (session.workerSend) {
+    try {
+      await session.workerSend({ session_dir: sessionDir, final: true });
+    } catch (err) {
+      console.error('[worker] final transcribe failed:', err?.message);
+    }
+    if (session?.worker) {
+      const exitPromise = new Promise((done) => session.worker.once('close', done));
+      session.worker.stdin.end();
+      await exitPromise;
+    }
   }
 
+  console.log(`[session] stopped — transcript in ${transcriptPath}`);
   session = null;
 
   rmSync(sessionDir, { recursive: true, force: true });
@@ -324,32 +372,23 @@ function attachAudioReceiver(channel) {
   });
 }
 
-// --- Transcription subprocess ---
+// --- Transcription via persistent worker ---
 
-function runTranscribe(isFinal) {
-  return new Promise((done) => {
-    if (!session) return done();
-    if (session.transcribeRunning && !isFinal) {
-      console.log('[transcribe] skipping live run — previous still in progress');
-      return done();
-    }
-
-    session.transcribeRunning = true;
-    const scriptPath = resolve(__dirname, '..', 'transcribe.py');
-    const args = [scriptPath, session.dir, '--model', WHISPER_MODEL];
-    if (isFinal) args.push('--final');
-
-    const proc = spawn(PYTHON_CMD, args, { stdio: 'inherit' });
-    proc.on('close', () => {
-      if (session) session.transcribeRunning = false;
-      done();
-    });
-    proc.on('error', (err) => {
-      console.error('[transcribe] subprocess error:', err.message);
-      if (session) session.transcribeRunning = false;
-      done();
-    });
-  });
+async function runTranscribe(isFinal) {
+  if (!session?.workerSend) return;
+  if (session.transcribeRunning && !isFinal) {
+    console.log('[transcribe] skipping live run — previous still in progress');
+    return;
+  }
+  session.transcribeRunning = true;
+  try {
+    const resp = await session.workerSend({ session_dir: session.dir, final: isFinal });
+    console.log(`[transcribe] ${resp.status} — ${resp.segments ?? 0} new segment(s)`);
+  } catch (err) {
+    console.error('[transcribe] error:', err?.message);
+  } finally {
+    if (session) session.transcribeRunning = false;
+  }
 }
 
 // --- Voice connection ---
@@ -457,7 +496,7 @@ client.on('interactionCreate', async (interaction) => {
     }
     await interaction.deferReply();
     await joinChannel(vc);
-    startSession(vc);
+    await startSession(vc);
     return interaction.editReply(`Recording started in **${vc.name}**.`);
   }
 
@@ -592,7 +631,7 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
 
   if (newState.channelId === targetCh.id && !session && !getVoiceConnection(guild.id)) {
     await joinChannel(targetCh);
-    startSession(targetCh);
+    await startSession(targetCh);
   }
 
   if (oldState.channelId === targetCh.id) {

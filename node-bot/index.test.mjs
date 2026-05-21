@@ -96,14 +96,14 @@ test('makeSessionHeader: neither — returns null', () => {
 test('makeDailyFilename: with campaign', () => {
   assert.equal(
     makeDailyFilename('Stormhaven', '2026-05-06'),
-    'Stormhaven_2026-05-06_daily.txt',
+    'Stormhaven_2026-05-06.txt',
   );
 });
 
 test('makeDailyFilename: no campaign', () => {
   assert.equal(
     makeDailyFilename(null, '2026-05-06'),
-    '2026-05-06_daily.txt',
+    '2026-05-06.txt',
   );
 });
 
