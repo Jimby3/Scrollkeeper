@@ -144,7 +144,7 @@ def test_transcribe_user_returns_user_id_offset_and_words(tmp_path):
     model.transcribe.return_value = (iter([seg]), MagicMock())
 
     from transcribe import transcribe_user
-    user_id, new_offset, words = transcribe_user(
+    user_id, new_offset, words, trimmed_bytes = transcribe_user(
         user, tmp_path, model, from_byte=0, final=True
     )
 
@@ -160,7 +160,7 @@ def test_transcribe_user_skips_short_chunk_when_not_final(tmp_path):
 
     model = MagicMock()
     from transcribe import transcribe_user
-    user_id, new_offset, words = transcribe_user(
+    user_id, new_offset, words, trimmed_bytes = transcribe_user(
         user, tmp_path, model, from_byte=0, final=False
     )
 
@@ -174,7 +174,7 @@ def test_transcribe_user_returns_empty_for_missing_pcm(tmp_path):
     model = MagicMock()
 
     from transcribe import transcribe_user
-    user_id, new_offset, words = transcribe_user(
+    user_id, new_offset, words, trimmed_bytes = transcribe_user(
         user, tmp_path, model, from_byte=0, final=True
     )
 
