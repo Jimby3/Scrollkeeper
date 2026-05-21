@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import logging
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import requests
+import tomli
+
+log = logging.getLogger("wiki_sync")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)-5s %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+
+EXTRACT_PROMPT = """You are analysing a D&D/TTRPG session transcript. Extract all meaningfully-discussed named entities and return ONLY valid JSON — no explanation, no markdown fences.
+
+Schema:
+{
+  "npcs": [
+    {
+      "name": "Full name",
+      "aliases": ["nickname or title"],
+      "role": "ally | enemy | neutral | unknown",
+      "description": "2-3 sentences describing this NPC based on what was said",
+      "quotes": ["memorable quote verbatim from transcript"],
+      "session_notes": "1-2 sentences on what happened with this NPC this session"
+    }
+  ],
+  "locations": [
+    {
+      "name": "Location name",
+      "parent": "parent region/city or null",
+      "description": "2-3 sentences",
+      "session_notes": "1-2 sentences on what happened here this session"
+    }
+  ],
+  "items": [
+    {
+      "name": "Item name",
+      "description": "what it is and does",
+      "holder": "who has it or null",
+      "session_notes": "what happened with this item this session"
+    }
+  ],
+  "factions": [
+    {
+      "name": "Faction name",
+      "alignment": "good | evil | neutral | unknown",
+      "description": "2-3 sentences",
+      "session_notes": "what happened with this faction this session"
+    }
+  ]
+}
+
+Rules:
+- Only include proper nouns that are meaningfully discussed (not "a door" or "the road")
+- Player characters are NOT npcs — skip them
+- If an entity has no meaningful description, still include it with what you know
+- aliases array may be empty
+- quotes array may be empty"""
+
+
+def load_wiki_config() -> dict | None:
+    """Return wiki config dict from config.toml, or None if wiki is not enabled."""
+    config_path = Path("config.toml")
+    if not config_path.exists():
+        log.error("config.toml not found — run from the project root")
+        return None
+    with open(config_path, "rb") as f:
+        cfg = tomli.load(f)
+    wiki = cfg.get("wiki", {})
+    if not wiki.get("enabled", False):
+        log.info("Wiki sync disabled in config.toml")
+        return None
+    required = ["url", "api_key"]
+    for key in required:
+        if not wiki.get(key):
+            log.error("config.toml [wiki] missing required key: %s", key)
+            return None
+    return wiki
+
+
+def parse_json_from_output(text: str) -> dict:
+    """Extract the first JSON object from Claude output, handling preamble text."""
+    match = re.search(r"\{[\s\S]*\}", text)
+    if not match:
+        return {"npcs": [], "locations": [], "items": [], "factions": []}
+    try:
+        return json.loads(match.group())
+    except json.JSONDecodeError:
+        return {"npcs": [], "locations": [], "items": [], "factions": []}

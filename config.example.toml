@@ -1,6 +1,6 @@
 token = "YOUR_BOT_TOKEN_HERE"
 target_channel = "dnd-table"       # exact name of the voice channel to watch
-whisper_model = "medium"           # tiny | base | small | medium | large-v3
+whisper_model = "large-v3-turbo"   # large-v3-turbo | distil-large-v3 | distil-medium.en | medium | large-v3
 output_dir = "./transcripts"
 recordings_dir = "./recordings"
 
@@ -11,8 +11,10 @@ device = "cpu"
 # campaign = "Stormhaven"     # optional campaign name
 # session_number = 4          # optional session number (integer)
 
-# Character names, place names, spell names — helps Whisper recognise D&D vocabulary
-# whisper_prompt = "Theron, Mira, Valdris, Stormhaven, Fireball, Eldritch Blast"
+# Character names, place names, spell names — helps Whisper recognise D&D vocabulary.
+# List your party, major NPCs, locations, and spells. Whisper reads the last ~200 tokens
+# of this as context, so the most important terms should be near the end.
+# whisper_prompt = "Theron the fighter, Mira the rogue, Valdris the wizard. Stormhaven, Thornwatch Keep, the Ember Coast. Fireball, Eldritch Blast, Misty Step, Counterspell."
 
 # Set true to upload the finished transcript to the text channel after /record stop
 post_transcript = false
@@ -23,3 +25,12 @@ debug_audio_dir = "./debug_audio"
 
 # Set true to post an AI summary after each session (uses claude CLI)
 ai_summary = false
+
+# Campaign wiki — auto-populates NPC/location/item pages after each session.
+# Requires Wiki.js running (see docker-compose.yml) and an API key from
+# Administration → API Access in the Wiki.js admin panel.
+# [wiki]
+# enabled = true
+# url = "http://wikijs:3000"      # internal Docker URL (use localhost:3001 if running outside Docker)
+# api_key = "YOUR_WIKI_API_KEY"
+# scrollkeeper_url = "http://your-host:3000"  # public URL of the web UI, used in page links
