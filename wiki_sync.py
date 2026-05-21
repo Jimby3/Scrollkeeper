@@ -94,3 +94,36 @@ def parse_json_from_output(text: str) -> dict:
         return json.loads(match.group())
     except json.JSONDecodeError:
         return {"npcs": [], "locations": [], "items": [], "factions": []}
+
+
+def extract_entities(transcript_path: Path) -> dict:
+    """Call Claude CLI to extract named entities from a session transcript."""
+    try:
+        text = transcript_path.read_text(encoding="utf-8")
+    except OSError as e:
+        log.error("Cannot read transcript %s: %s", transcript_path, e)
+        return {"npcs": [], "locations": [], "items": [], "factions": []}
+
+    try:
+        result = subprocess.run(
+            ["claude", "-p", EXTRACT_PROMPT],
+            input=text,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        log.error("claude CLI failed: %s", e)
+        return {"npcs": [], "locations": [], "items": [], "factions": []}
+
+    if result.returncode != 0:
+        log.error("claude exited %d: %s", result.returncode, result.stderr[:200])
+        return {"npcs": [], "locations": [], "items": [], "factions": []}
+
+    entities = parse_json_from_output(result.stdout)
+    npc_count = len(entities.get("npcs", []))
+    loc_count = len(entities.get("locations", []))
+    log.info("Extracted %d NPCs, %d locations, %d items, %d factions",
+             npc_count, loc_count,
+             len(entities.get("items", [])), len(entities.get("factions", [])))
+    return entities
