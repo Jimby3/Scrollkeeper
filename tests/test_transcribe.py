@@ -6,6 +6,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import transcribe as _transcribe_module
+
+@pytest.fixture(autouse=True)
+def reset_model():
+    _transcribe_module._model = None
+    yield
+    _transcribe_module._model = None
+
 from transcribe import (
     BYTES_PER_SECOND,
     CHANNELS,
@@ -57,7 +65,7 @@ def test_load_manifest(tmp_path):
 
 
 def test_load_state_missing_returns_defaults(tmp_path):
-    assert load_state(tmp_path) == {"offsets": {}, "segments": []}
+    assert load_state(tmp_path) == {"offsets": {}, "segments": [], "last_ts": None}
 
 
 def test_save_and_load_roundtrip(tmp_path):
@@ -82,9 +90,13 @@ def test_run_writes_transcript_and_state(tmp_path):
     from transcribe import run
 
     with patch("transcribe.WhisperModel") as MockModel:
+        word = MagicMock()
+        word.start = 0.5
+        word.word = " Hello world"
         seg = MagicMock()
-        seg.start = 0.5
-        seg.text = " Hello world"
+        seg.words = [word]
+        seg.no_speech_prob = 0.0
+        seg.compression_ratio = 1.0
         instance = MagicMock()
         instance.transcribe.return_value = (iter([seg]), MagicMock())
         MockModel.return_value = instance
@@ -115,3 +127,58 @@ def test_run_skips_short_chunk_without_final_flag(tmp_path):
         MockModel.return_value = MagicMock()
         run(tmp_path, model_name="large-v3", final=False)
         MockModel.return_value.transcribe.assert_not_called()
+
+
+def test_transcribe_user_returns_user_id_offset_and_words(tmp_path):
+    user = {"user_id": "111", "username": "Alice", "session_offset": 0.0}
+    (tmp_path / "111.pcm").write_bytes(bytes(BYTES_PER_SECOND * 6))
+
+    word = MagicMock()
+    word.start = 1.0
+    word.word = " hello"
+    seg = MagicMock()
+    seg.words = [word]
+    seg.no_speech_prob = 0.0
+    seg.compression_ratio = 1.0
+    model = MagicMock()
+    model.transcribe.return_value = (iter([seg]), MagicMock())
+
+    from transcribe import transcribe_user
+    user_id, new_offset, words = transcribe_user(
+        user, tmp_path, model, from_byte=0, final=True
+    )
+
+    assert user_id == "111"
+    assert new_offset == BYTES_PER_SECOND * 6
+    assert len(words) == 1
+    assert words[0] == (pytest.approx(1.0), "Alice", "hello")
+
+
+def test_transcribe_user_skips_short_chunk_when_not_final(tmp_path):
+    user = {"user_id": "222", "username": "Bob", "session_offset": 0.0}
+    (tmp_path / "222.pcm").write_bytes(bytes(BYTES_PER_SECOND))  # 1 s — below MIN_CHUNK_BYTES
+
+    model = MagicMock()
+    from transcribe import transcribe_user
+    user_id, new_offset, words = transcribe_user(
+        user, tmp_path, model, from_byte=0, final=False
+    )
+
+    model.transcribe.assert_not_called()
+    assert words == []
+    assert new_offset == 0  # no progress made
+
+
+def test_transcribe_user_returns_empty_for_missing_pcm(tmp_path):
+    user = {"user_id": "999", "username": "Ghost", "session_offset": 0.0}
+    model = MagicMock()
+
+    from transcribe import transcribe_user
+    user_id, new_offset, words = transcribe_user(
+        user, tmp_path, model, from_byte=0, final=True
+    )
+
+    model.transcribe.assert_not_called()
+    assert user_id == "999"
+    assert new_offset == 0
+    assert words == []

@@ -4,13 +4,17 @@ import io
 import json
 import logging
 import os
+import sys
 import tempfile
 import wave
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from faster_whisper import WhisperModel
 
-from merger import overwrite_segments
+from datetime import datetime
+
+from merger import append_segments, words_to_utterances
 
 log = logging.getLogger("transcribe")
 logging.basicConfig(
@@ -23,16 +27,16 @@ SAMPLE_RATE = 48000
 CHANNELS = 2
 SAMPLE_WIDTH = 2
 BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH
-MIN_CHUNK_BYTES = BYTES_PER_SECOND * 2  # skip chunks < 2 s
+MIN_CHUNK_BYTES = BYTES_PER_SECOND * 5  # skip chunks < 5 s
 
 _model: WhisperModel | None = None
 
 
-def _get_model(model_name: str) -> WhisperModel:
+def _get_model(model_name: str, device: str = "cpu") -> WhisperModel:
     global _model
     if _model is None:
-        log.info("Loading Whisper model '%s'…", model_name)
-        _model = WhisperModel(model_name, device="cpu", compute_type="int8")
+        log.info("Loading Whisper model '%s' on %s…", model_name, device)
+        _model = WhisperModel(model_name, device=device, compute_type="int8")
     return _model
 
 
@@ -59,74 +63,138 @@ def load_state(session_dir: Path) -> dict:
     p = session_dir / "state.json"
     if p.exists():
         return json.loads(p.read_text())
-    return {"offsets": {}, "segments": []}
+    return {"offsets": {}, "segments": [], "last_ts": None}
 
 
 def save_state(session_dir: Path, state: dict) -> None:
     (session_dir / "state.json").write_text(json.dumps(state, indent=2))
 
 
-def run(session_dir: Path, model_name: str, final: bool = False) -> None:
+
+def _trim_pcm(pcm_path: Path, trim_to: int) -> None:
+    if trim_to <= 0:
+        return
+    try:
+        with open(pcm_path, "r+b") as f:
+            f.seek(trim_to)
+            leftover = f.read()
+            f.seek(0)
+            if leftover:
+                f.write(leftover)
+            f.truncate(len(leftover))
+    except OSError as e:
+        log.warning("Could not trim %s: %s", pcm_path, e)
+
+
+def transcribe_user(
+    user: dict,
+    session_dir: Path,
+    model: WhisperModel,
+    from_byte: int,
+    final: bool,
+    initial_prompt: str | None = None,
+) -> tuple[str, int, list[tuple[float, str, str]]]:
+    """Transcribe one user's pending PCM audio.
+
+    Returns (user_id, new_byte_offset, words) where words is a list of
+    (absolute_time_secs, username, word_text) tuples.
+    """
+    user_id = str(user["user_id"])
+    username = user["username"]
+    session_offset: float = user["session_offset"]
+
+    pcm_path = session_dir / f"{user_id}.pcm"
+    if not pcm_path.exists():
+        return user_id, 0, []
+
+    pcm_data = pcm_path.read_bytes()
+    available = len(pcm_data) - from_byte
+
+    if available <= 0:
+        return user_id, from_byte, []
+    if available < MIN_CHUNK_BYTES and not final:
+        return user_id, from_byte, []
+
+    chunk = pcm_data[from_byte:]
+    processed_to = len(pcm_data)
+
+    wav_bytes = pcm_to_wav(chunk)
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+        f.write(wav_bytes)
+        tmp_path = f.name
+
+    words: list[tuple[float, str, str]] = []
+    try:
+        segments, _ = model.transcribe(
+            tmp_path,
+            language="en",
+            beam_size=5,
+            word_timestamps=True,
+            initial_prompt=initial_prompt,
+            condition_on_previous_text=False,
+            no_repeat_ngram_size=5,
+        )
+        time_offset = byte_offset_to_time(session_offset, from_byte)
+        chunk_secs = available / BYTES_PER_SECOND
+        word_count = 0
+        for seg in segments:
+            if seg.no_speech_prob > 0.6:
+                continue
+            if seg.compression_ratio > 2.4:
+                continue
+            for w in seg.words:
+                word = w.word.strip()
+                if word:
+                    words.append((w.start + time_offset, username, word))
+                    word_count += 1
+        log.info("Transcribed %s — %.1fs chunk, %d word(s)", username, chunk_secs, word_count)
+        if not final:
+            _trim_pcm(pcm_path, processed_to)
+            return user_id, 0, words
+        else:
+            return user_id, processed_to, words
+    except Exception as e:
+        log.warning("Whisper failed for %s: %s", username, e)
+        return user_id, processed_to, words
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+def run(session_dir: Path, model_name: str, final: bool = False,
+        device: str = "cpu", initial_prompt: str | None = None) -> int:
     manifest = load_manifest(session_dir)
     state = load_state(session_dir)
-    model = _get_model(model_name)
-    new_segments: list[tuple[float, str, str]] = []
+    model = _get_model(model_name, device=device)
+    start_ms = manifest.get("start_ms")
+    session_start = datetime.fromtimestamp(start_ms / 1000) if start_ms else None
+    all_words: list[tuple[float, str, str]] = []
 
     for user in manifest["users"]:
         user_id = str(user["user_id"])
-        username = user["username"]
-        session_offset: float = user["session_offset"]
-
-        pcm_path = session_dir / f"{user_id}.pcm"
-        if not pcm_path.exists():
-            continue
-
-        pcm_data = pcm_path.read_bytes()
         from_byte = state["offsets"].get(user_id, 0)
-        available = len(pcm_data) - from_byte
+        uid, new_offset, words = transcribe_user(
+            user, session_dir, model, from_byte, final, initial_prompt
+        )
+        state["offsets"][uid] = new_offset
+        all_words.extend(words)
 
-        if available <= 0:
-            continue
-        if available < MIN_CHUNK_BYTES and not final:
-            continue
-
-        chunk = pcm_data[from_byte:]
-        state["offsets"][user_id] = len(pcm_data)
-
-        wav_bytes = pcm_to_wav(chunk)
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-            f.write(wav_bytes)
-            tmp_path = f.name
-
-        try:
-            segments, _ = model.transcribe(tmp_path, language="en", beam_size=5)
-            time_offset = byte_offset_to_time(session_offset, from_byte)
-            chunk_secs = available / BYTES_PER_SECOND
-            for seg in segments:
-                text = seg.text.strip()
-                if text:
-                    new_segments.append((seg.start + time_offset, username, text))
-            log.info(
-                "Transcribed %s — %.1fs chunk, %d new line(s)",
-                username,
-                chunk_secs,
-                sum(1 for s in new_segments if s[1] == username),
-            )
-        except Exception as e:
-            log.warning("Whisper failed for %s: %s", username, e)
-        finally:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-
-    all_segments = state["segments"] + new_segments
-    state["segments"] = all_segments
-    save_state(session_dir, state)
+    new_segments = words_to_utterances(all_words)
+    state["segments"] = state["segments"] + new_segments
 
     transcript_path = Path(manifest["transcript_path"])
-    overwrite_segments(all_segments, transcript_path)
-    log.info("Transcript → %s (%d lines)", transcript_path, len(all_segments))
+    last_ts = append_segments(
+        new_segments,
+        transcript_path,
+        session_start=session_start,
+        last_ts=state.get("last_ts"),
+    )
+    state["last_ts"] = last_ts
+    save_state(session_dir, state)
+    log.info("Transcript (+%d lines) → %s", len(new_segments), transcript_path)
+    return len(new_segments)
 
 
 def main() -> None:
@@ -137,7 +205,7 @@ def main() -> None:
         action="store_true",
         help="Final pass: process all remaining audio regardless of chunk size",
     )
-    parser.add_argument("--model", default="large-v3", help="Whisper model name")
+    parser.add_argument("--model", default="large-v3-turbo", help="Whisper model name")
     args = parser.parse_args()
     run(Path(args.session_dir), model_name=args.model, final=args.final)
 
