@@ -43,6 +43,7 @@ const SAVE_AUDIO = cfg.save_audio ?? false;
 const CAMPAIGN = cfg.campaign ?? null;
 const SESSION_NUMBER = cfg.session_number != null ? Number(cfg.session_number) : null;
 const AI_SUMMARY = cfg.ai_summary ?? false;
+const WIKI_SYNC = cfg.wiki?.enabled ?? false;
 const TRANSCRIBE_INTERVAL_MS = (cfg.transcribe_interval_secs ?? 15) * 1000;
 
 const SAMPLE_RATE = 48000;
@@ -147,6 +148,24 @@ async function generateSummary(transcriptContent) {
     proc.on('error', (err) => {
       console.error('[summary] spawn error:', err.message);
       resolve(null);
+    });
+  });
+}
+
+async function syncWiki(transcriptPath) {
+  if (!WIKI_SYNC || !transcriptPath) return;
+  const scriptPath = resolve(__dirname, '..', 'wiki_sync.py');
+  return new Promise((resolve) => {
+    const proc = spawn(PYTHON_CMD, [scriptPath, transcriptPath], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+    });
+    proc.on('close', (code) => {
+      if (code !== 0) console.error('[wiki] wiki_sync.py exited with code', code);
+      resolve();
+    });
+    proc.on('error', (err) => {
+      console.error('[wiki] spawn error:', err.message);
+      resolve();
     });
   });
 }
@@ -507,6 +526,7 @@ client.on('interactionCreate', async (interaction) => {
     await interaction.deferReply();
     leaveChannel(interaction.guildId);
     const transcriptPath = await stopSession();
+    syncWiki(transcriptPath);  // fire-and-forget — runs in background
     await interaction.editReply('Session complete. Transcript saved.');
     if (POST_TRANSCRIPT && transcriptPath) await postTranscript(interaction, transcriptPath);
     if (AI_SUMMARY && transcriptPath) {
@@ -638,7 +658,8 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
     const humans = targetCh.members.filter((m) => !m.user.bot);
     if (humans.size === 0 && session) {
       leaveChannel(guild.id);
-      await stopSession();
+      const autoTranscriptPath = await stopSession();
+      syncWiki(autoTranscriptPath);  // fire-and-forget
     }
   }
 });
