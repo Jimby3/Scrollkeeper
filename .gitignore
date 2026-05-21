@@ -6,3 +6,6 @@ __pycache__/
 .venv/
 node-bot/node_modules/
 node-bot/package-lock.json
+.env
+
+.worktrees/
