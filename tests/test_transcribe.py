@@ -182,3 +182,40 @@ def test_transcribe_user_returns_empty_for_missing_pcm(tmp_path):
     assert user_id == "999"
     assert new_offset == 0
     assert words == []
+
+
+def test_run_processes_multiple_users_in_parallel(tmp_path):
+    from threading import Barrier
+
+    transcript_path = tmp_path / "session.txt"
+    manifest = {
+        "session_id": "test",
+        "transcript_path": str(transcript_path),
+        "whisper_model": "large-v3",
+        "start_ms": 1_700_000_000_000,
+        "users": [
+            {"user_id": "111", "username": "Alice", "session_offset": 0.0},
+            {"user_id": "222", "username": "Bob", "session_offset": 0.0},
+        ],
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "111.pcm").write_bytes(bytes(BYTES_PER_SECOND * 6))
+    (tmp_path / "222.pcm").write_bytes(bytes(BYTES_PER_SECOND * 6))
+
+    # A Barrier(2) requires both threads to arrive before either proceeds.
+    # With sequential execution the second thread never starts while the first
+    # is blocked, causing BrokenBarrierError (timeout). Parallel execution
+    # allows both threads to arrive and the barrier releases immediately.
+    barrier = Barrier(2, timeout=3)
+
+    def parallel_transcribe(path, **kwargs):
+        barrier.wait()
+        return iter([]), MagicMock()
+
+    from transcribe import run
+    with patch("transcribe.WhisperModel") as MockModel:
+        MockModel.return_value.transcribe.side_effect = parallel_transcribe
+        n = run(tmp_path, model_name="large-v3", final=True)
+
+    assert MockModel.return_value.transcribe.call_count == 2
+    assert isinstance(n, int)

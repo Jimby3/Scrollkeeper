@@ -32,11 +32,11 @@ MIN_CHUNK_BYTES = BYTES_PER_SECOND * 5  # skip chunks < 5 s
 _model: WhisperModel | None = None
 
 
-def _get_model(model_name: str, device: str = "cpu") -> WhisperModel:
+def _get_model(model_name: str, device: str = "cpu", num_workers: int = 1) -> WhisperModel:
     global _model
     if _model is None:
         log.info("Loading Whisper model '%s' on %s…", model_name, device)
-        _model = WhisperModel(model_name, device=device, compute_type="int8")
+        _model = WhisperModel(model_name, device=device, compute_type="int8", num_workers=num_workers)
     return _model
 
 
@@ -172,14 +172,23 @@ def run(session_dir: Path, model_name: str, final: bool = False,
     session_start = datetime.fromtimestamp(start_ms / 1000) if start_ms else None
     all_words: list[tuple[float, str, str]] = []
 
-    for user in manifest["users"]:
-        user_id = str(user["user_id"])
-        from_byte = state["offsets"].get(user_id, 0)
-        uid, new_offset, words = transcribe_user(
-            user, session_dir, model, from_byte, final, initial_prompt
-        )
-        state["offsets"][uid] = new_offset
-        all_words.extend(words)
+    futures: dict = {}
+    with ThreadPoolExecutor(max_workers=max(len(manifest["users"]), 1)) as executor:
+        for user in manifest["users"]:
+            user_id = str(user["user_id"])
+            from_byte = state["offsets"].get(user_id, 0)
+            fut = executor.submit(
+                transcribe_user, user, session_dir, model, from_byte, final, initial_prompt
+            )
+            futures[fut] = user.get("username", user_id)
+
+    for fut in as_completed(futures):
+        try:
+            uid, new_offset, words = fut.result()
+            state["offsets"][uid] = new_offset
+            all_words.extend(words)
+        except Exception as e:
+            log.warning("transcribe_user raised for %s: %s", futures[fut], e)
 
     new_segments = words_to_utterances(all_words)
     state["segments"] = state["segments"] + new_segments
