@@ -34,6 +34,13 @@ services:
           cpus: "1"
           memory: 512M
 
+  wikijs-init:
+    image: busybox
+    command: ["sh", "-c", "chown -R 1000:1000 /wiki/db"]
+    volumes:
+      - wiki-db:/wiki/db
+    restart: "no"
+
   wikijs:
     image: requarks/wiki:2
     environment:
@@ -44,9 +51,15 @@ services:
     ports:
       - "3001:3000"
     restart: unless-stopped
+    depends_on:
+      wikijs-init:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
 
 volumes:
-  transcripts:
-  recordings:
   model-cache:
   wiki-db:
