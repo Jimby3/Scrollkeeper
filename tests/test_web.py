@@ -37,12 +37,15 @@ def test_compute_stats_speakers(tmp_path):
     assert result["totals"]["speakers"] == 2
 
 
-def test_compute_stats_top_100_limit(tmp_path):
+def test_compute_stats_no_word_cap(tmp_path):
     from web import compute_stats
-    lines = [f"[Alice 10:00:00]: uniqueword{i}" for i in range(200)]
+    import itertools
+    import string
+    words = [''.join(p) for p in itertools.islice(itertools.product(string.ascii_lowercase, repeat=3), 200)]
+    lines = [f"[Alice 10:00:00]: {w}" for w in words]
     f = make_transcript(tmp_path, "2026-01-01_session.txt", lines)
     result = compute_stats([f])
-    assert len(result["word_counts"]) <= 100
+    assert len(result["word_counts"]) == 200
 
 
 def test_compute_stats_skips_unreadable(tmp_path):

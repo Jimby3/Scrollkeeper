@@ -129,10 +129,10 @@ def compute_stats(files: list) -> dict:
 
     sessions.sort(key=lambda s: s["mtime"])
 
-    top_words = sorted(word_counts.items(), key=lambda x: x[1]["total"], reverse=True)[:100]
+    all_words = sorted(word_counts.items(), key=lambda x: x[1]["total"], reverse=True)
     word_counts_out = {
         w: {"total": d["total"], "by_speaker": dict(d["by_speaker"])}
-        for w, d in top_words
+        for w, d in all_words
     }
 
     speakers_out = {
