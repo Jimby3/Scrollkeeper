@@ -331,12 +331,23 @@ async def session_view(request: Request, filename: str):
 
 
 @app.get("/stats", response_class=HTMLResponse)
-async def stats_view(request: Request):
+async def stats_view(request: Request, session: str = "all"):
     import json as _json
-    files = sorted(
-        (f for f in TRANSCRIPTS_DIR.iterdir() if _is_session(f)),
-        key=lambda p: p.stat().st_mtime,
-    ) if TRANSCRIPTS_DIR.exists() else []
+    selected_session = "all"
+    if session != "all":
+        safe = Path(session).name
+        candidate = TRANSCRIPTS_DIR / safe
+        if candidate.exists() and _is_session(candidate):
+            selected_session = safe
+
+    if selected_session != "all":
+        files = [TRANSCRIPTS_DIR / selected_session]
+    else:
+        files = sorted(
+            (f for f in TRANSCRIPTS_DIR.iterdir() if _is_session(f)),
+            key=lambda p: p.stat().st_mtime,
+        ) if TRANSCRIPTS_DIR.exists() else []
+
     stats = compute_stats(files)
     return templates.TemplateResponse(request, "stats.html", {
         "stats": stats,
@@ -344,6 +355,7 @@ async def stats_view(request: Request):
         "stopwords_json": _json.dumps(list(_STOPWORDS)),
         "_colors_json": _json.dumps(_COLORS),
         "sessions_for_scope": get_sessions(),
+        "selected_session": selected_session,
     })
 
 

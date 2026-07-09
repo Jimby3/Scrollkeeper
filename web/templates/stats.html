@@ -1,17 +1,24 @@
 {% extends "base.html" %}
-{% block title %}Stats — Scrollkeeper{% endblock %}
+{% block title %}Chronicles — Scrollkeeper{% endblock %}
 {% block content %}
 <div class="stats-header">
-  <h1>Campaign Stats</h1>
+  <h1>The Chronicles</h1>
   <div class="stat-chips">
     <span class="stat-chip">{{ stats.totals.sessions }} sessions</span>
-    <span class="stat-chip">{{ stats.totals.lines }} lines</span>
-    <span class="stat-chip">{{ stats.totals.speakers }} speakers</span>
+    <span class="stat-chip">{{ stats.totals.lines }} lines spoken</span>
+    <span class="stat-chip">{{ stats.totals.speakers }} voices</span>
   </div>
+  <select class="ask-scope stats-scope-select"
+          onchange="location.href = this.value === 'all' ? '/stats' : '/stats?session=' + encodeURIComponent(this.value)">
+    <option value="all" {{ "selected" if selected_session == "all" }}>All sessions</option>
+    {% for s in sessions_for_scope %}
+    <option value="{{ s.filename | e }}" {{ "selected" if selected_session == s.filename }}>{{ s.title | e }}</option>
+    {% endfor %}
+  </select>
 </div>
 
 <section class="stats-section">
-  <h2>Words</h2>
+  <h2>The Lexicon</h2>
   <div class="viz-controls">
     <div class="viz-toggle">
       <button class="viz-btn active" onclick="setMode('cloud')">Cloud</button>
@@ -24,11 +31,17 @@
     </label>
   </div>
 
-  <div id="viz-cloud" class="viz-panel word-cloud"></div>
+  <div id="blocklist-panel" class="blocklist-inline"></div>
+
+  <div id="viz-cloud" class="viz-panel word-cloud" style="margin-top:0.75rem"></div>
 
   <div id="viz-ranked" class="viz-panel" style="display:none">
     <table class="ranked-table">
-      <thead><tr><th onclick="sortRanked('word')">Word</th><th onclick="sortRanked('count')">Count</th><th>Frequency</th></tr></thead>
+      <thead><tr>
+        <th onclick="sortRanked('word')">Word</th>
+        <th onclick="sortRanked('count')">Count</th>
+        <th>Frequency</th>
+      </tr></thead>
       <tbody id="ranked-body"></tbody>
     </table>
   </div>
@@ -38,61 +51,99 @@
   </div>
 
   <script>
-    const WORD_DATA = {{ word_counts_json | safe }};
-    const STOPWORDS = new Set({{ stopwords_json | safe }});
-    const _COLORS = {{ _colors_json | safe }};
-    let currentMode = 'cloud';
-    let rankSortCol = 'count';
+    const WORD_DATA  = {{ word_counts_json | safe }};
+    const STOPWORDS  = new Set({{ stopwords_json | safe }});
+    const _COLORS    = {{ _colors_json | safe }};
+    let currentMode  = 'cloud';
+    let rankSortCol  = 'count';
+
+    function goldShade(t) {
+      const r = Math.round(122 + t * 110);
+      const g = Math.round(100 + t * 101);
+      const b = Math.round(69  + t * 37);
+      return `rgb(${r},${g},${b})`;
+    }
+
+    function isStopword(w) {
+      if (STOPWORDS.has(w)) return true;
+      // contractions: "don't" → check "don", "you're" → check "you", etc.
+      const stem = w.replace(/'(?:s|t|re|ve|ll|d|m|nt)$/, '');
+      return stem !== w && STOPWORDS.has(stem);
+    }
 
     function filteredWords() {
       const hideStop = document.getElementById('stopword-cb').checked;
       return Object.entries(WORD_DATA)
-        .filter(([w]) => !hideStop || !STOPWORDS.has(w))
+        .filter(([w]) => (!hideStop || !isStopword(w)) && !WordBlocklist.has(w))
         .sort((a, b) => b[1].total - a[1].total);
     }
 
     function setMode(mode) {
       currentMode = mode;
-      document.querySelectorAll('.viz-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.stats-section .viz-btn').forEach(b => b.classList.remove('active'));
       event.target.classList.add('active');
-      document.querySelectorAll('.viz-panel').forEach(p => p.style.display = 'none');
+      document.querySelectorAll('.stats-section .viz-panel').forEach(p => p.style.display = 'none');
       document.getElementById('viz-' + mode).style.display = '';
       render();
     }
 
     function render() {
-      if (currentMode === 'cloud') renderCloud();
+      if (currentMode === 'cloud')  renderCloud();
       else if (currentMode === 'ranked') renderRanked();
       else renderGrid();
+      renderBlocklistPanel('blocklist-panel');
     }
 
+    function renderBlocklistPanel(panelId) {
+      const el = document.getElementById(panelId);
+      if (!el) return;
+      const words = WordBlocklist.list();
+      if (!words.length) { el.classList.remove('has-items'); el.innerHTML = ''; return; }
+      el.classList.add('has-items');
+      el.innerHTML = `<span class="bl-label">⊗ Banished:</span>
+        ${words.map(w => `<span class="blocklist-tag">${w}
+          <button onclick="blocklistUnblock('${panelId}','${w.replace(/'/g,"\\'")}')">×</button>
+        </span>`).join('')}
+        <button class="blocklist-clear" onclick="blocklistClear('${panelId}')">clear all</button>`;
+    }
+
+    function blocklistUnblock(panelId, w) { WordBlocklist.unblock(w); render(); }
+    function blocklistClear(panelId)      { WordBlocklist.clear();    render(); }
+
     function renderCloud() {
-      const words = filteredWords().slice(0, 80);
-      if (!words.length) { document.getElementById('viz-cloud').innerHTML = '<p class="dim">No data.</p>'; return; }
-      const maxCount = words[0][1].total;
-      const minCount = words[words.length - 1][1].total;
-      const el = document.getElementById('viz-cloud');
+      const words   = filteredWords().slice(0, 80);
+      const el      = document.getElementById('viz-cloud');
+      if (!words.length) { el.innerHTML = '<p class="dim" style="font-style:italic">No words to display.</p>'; return; }
+      const maxC = words[0][1].total;
+      const minC = words[words.length - 1][1].total;
       el.innerHTML = words.map(([word, data]) => {
-        const t = maxCount === minCount ? 1 : (data.total - minCount) / (maxCount - minCount);
-        const size = (0.8 + t * 1.8).toFixed(2);
-        const rot = ((word.charCodeAt(0) * 7 + word.charCodeAt(word.length-1) * 13) % 17 - 8);
-        return `<a href="/?q=${encodeURIComponent(word)}" class="cloud-word"
-          style="font-size:${size}rem;transform:rotate(${rot}deg)"
-          title="${word}: ${data.total}">${word}</a>`;
+        const t    = maxC === minC ? 1 : (data.total - minC) / (maxC - minC);
+        const size = (0.85 + t * 1.9).toFixed(2);
+        const rot  = ((word.charCodeAt(0) * 7 + word.charCodeAt(word.length - 1) * 13) % 15 - 7);
+        const fd   = (3.2 + Math.random() * 3.2).toFixed(1);
+        const fdel = (Math.random() * 3).toFixed(1);
+        return `<span class="cloud-word-wrap" style="--fd:${fd}s;--fdelay:${fdel}s">
+          <a href="/?q=${encodeURIComponent(word)}" class="cloud-word"
+             style="font-size:${size}rem;transform:rotate(${rot}deg);color:${goldShade(t)}"
+             title="${word}: ${data.total}">${word}</a>
+          <button class="cloud-block-btn" onclick="blockWord('${word.replace(/'/g,"\\'")}')">×</button>
+        </span>`;
       }).join('');
     }
 
     function renderRanked() {
-      const words = filteredWords();
-      const maxCount = words.length ? words[0][1].total : 1;
+      const words  = filteredWords();
+      const maxC   = words.length ? words[0][1].total : 1;
       const sorted = rankSortCol === 'word'
-        ? [...words].sort((a,b) => a[0].localeCompare(b[0]))
+        ? [...words].sort((a, b) => a[0].localeCompare(b[0]))
         : words;
-      const tbody = document.getElementById('ranked-body');
-      tbody.innerHTML = sorted.map(([word, data]) => {
-        const pct = (data.total / maxCount * 100).toFixed(1);
+      document.getElementById('ranked-body').innerHTML = sorted.map(([word, data]) => {
+        const pct = (data.total / maxC * 100).toFixed(1);
         return `<tr>
-          <td><a href="/?q=${encodeURIComponent(word)}">${word}</a></td>
+          <td>
+            <a href="/?q=${encodeURIComponent(word)}">${word}</a>
+            <button class="rank-block-btn" onclick="blockWord('${word.replace(/'/g,"\\'")}')">⊗</button>
+          </td>
           <td>${data.total}</td>
           <td><div class="freq-bar" style="width:${pct}%"></div></td>
         </tr>`;
@@ -102,34 +153,37 @@
     function sortRanked(col) { rankSortCol = col; renderRanked(); }
 
     function renderGrid() {
-      const words = filteredWords().slice(0, 30);
+      const words    = filteredWords().slice(0, 30);
       const speakers = [...new Set(Object.values(WORD_DATA).flatMap(d => Object.keys(d.by_speaker)))];
-      if (!words.length || !speakers.length) { document.getElementById('speaker-grid').innerHTML = '<p class="dim">No data.</p>'; return; }
-      const maxCell = Math.max(...words.flatMap(([,d]) => speakers.map(s => d.by_speaker[s] || 0)));
-      let html = `<div class="sg-wrap" style="grid-template-columns: 8rem repeat(${speakers.length}, 1fr)">`;
+      const el       = document.getElementById('speaker-grid');
+      if (!words.length || !speakers.length) { el.innerHTML = '<p class="dim" style="font-style:italic">No data.</p>'; return; }
+      const maxCell = Math.max(...words.flatMap(([, d]) => speakers.map(s => d.by_speaker[s] || 0)));
+      let html = `<div class="sg-wrap" style="grid-template-columns:8rem repeat(${speakers.length},1fr)">`;
       html += '<div class="sg-header"></div>';
       speakers.forEach(s => {
-        const color = _COLORS[Math.abs(s.split('').reduce((a,c)=>a+c.charCodeAt(0),0)) % _COLORS.length];
+        const color = _COLORS[Math.abs(s.split('').reduce((a, c) => a + c.charCodeAt(0), 0)) % _COLORS.length];
         html += `<div class="sg-header" style="color:${color}">${s}</div>`;
       });
       words.forEach(([word, data]) => {
         html += `<div class="sg-word"><a href="/?q=${encodeURIComponent(word)}">${word}</a></div>`;
         speakers.forEach(s => {
-          const count = data.by_speaker[s] || 0;
+          const count   = data.by_speaker[s] || 0;
           const opacity = maxCell > 0 ? (count / maxCell) : 0;
-          html += `<div class="sg-cell" style="background:rgba(123,104,238,${opacity.toFixed(2)})" title="${s}: ${count}">${count || ''}</div>`;
+          html += `<div class="sg-cell" style="background:rgba(138,112,48,${opacity.toFixed(2)})" title="${s}: ${count}">${count || ''}</div>`;
         });
       });
       html += '</div>';
-      document.getElementById('speaker-grid').innerHTML = html;
+      el.innerHTML = html;
     }
+
+    function blockWord(w) { WordBlocklist.block(w); render(); }
 
     render();
   </script>
 </section>
 
 <section class="stats-section">
-  <h2>Speakers</h2>
+  <h2>The Company</h2>
   <div class="speaker-leaderboard">
     {% for name, info in stats.speakers.items() %}
     <div class="lb-row">
@@ -143,7 +197,7 @@
 </section>
 
 <section class="stats-section">
-  <h2>Session Activity</h2>
+  <h2>The Chronicle</h2>
   <div class="activity-chart">
     {% set max_lines = stats.sessions | map(attribute='lines') | max | default(1) %}
     {% for s in stats.sessions %}
@@ -156,7 +210,7 @@
 </section>
 
 <section class="stats-section">
-  <h2>Ask Claude</h2>
+  <h2>Seek Counsel</h2>
   <div class="ask-panel">
     <form hx-post="/ask" hx-target="#ask-response" hx-swap="innerHTML" hx-indicator=".ask-submit">
       <div class="ask-row">

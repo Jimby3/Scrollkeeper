@@ -112,6 +112,32 @@ def test_stats_route_returns_200(tmp_path, monkeypatch):
     assert "dragon" in resp.text
 
 
+def test_stats_route_scoped_to_session(tmp_path, monkeypatch):
+    import web as web_module
+    monkeypatch.setattr(web_module, "TRANSCRIPTS_DIR", tmp_path)
+    make_transcript(tmp_path, "2026-01-01_session.txt", ["[Alice 10:00:00]: griffon"])
+    make_transcript(tmp_path, "2026-01-02_session.txt", ["[Bob 10:00:00]: kraken"])
+
+    from fastapi.testclient import TestClient
+    client = TestClient(web_module.app)
+    resp = client.get("/stats", params={"session": "2026-01-01_session.txt"})
+    assert resp.status_code == 200
+    assert "griffon" in resp.text
+    assert "kraken" not in resp.text
+
+
+def test_stats_route_invalid_session_falls_back_to_all(tmp_path, monkeypatch):
+    import web as web_module
+    monkeypatch.setattr(web_module, "TRANSCRIPTS_DIR", tmp_path)
+    make_transcript(tmp_path, "2026-01-01_session.txt", ["[Alice 10:00:00]: griffon"])
+
+    from fastapi.testclient import TestClient
+    client = TestClient(web_module.app)
+    resp = client.get("/stats", params={"session": "../../etc/passwd"})
+    assert resp.status_code == 200
+    assert "griffon" in resp.text
+
+
 def test_ask_route_returns_answer(tmp_path, monkeypatch):
     import web as web_module
     import subprocess
