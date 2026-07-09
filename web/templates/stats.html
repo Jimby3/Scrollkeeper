@@ -19,6 +19,11 @@
 
 <section class="stats-section">
   <h2>The Lexicon</h2>
+  <div class="word-search-row">
+    <input type="text" id="word-search-input" class="ask-input word-search-input"
+           placeholder="Search a word…" autocomplete="off" oninput="renderWordSearch()">
+  </div>
+  <div id="word-search-result" class="word-search-result" style="display:none"></div>
   <div class="viz-controls">
     <div class="viz-toggle">
       <button class="viz-btn active" onclick="setMode('cloud')">Cloud</button>
@@ -56,6 +61,36 @@
     const _COLORS    = {{ _colors_json | safe }};
     let currentMode  = 'cloud';
     let rankSortCol  = 'count';
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function renderWordSearch() {
+      const raw = document.getElementById('word-search-input').value.trim().toLowerCase();
+      const el  = document.getElementById('word-search-result');
+      if (!raw) { el.style.display = 'none'; el.innerHTML = ''; return; }
+      el.style.display = '';
+      const data = WORD_DATA[raw];
+      if (!data) {
+        el.innerHTML = `<p class="dim" style="font-style:italic">"${escapeHtml(raw)}" hasn't been said in this scope.</p>`;
+        return;
+      }
+      const rows = Object.entries(data.by_speaker)
+        .sort((a, b) => b[1] - a[1])
+        .map(([speaker, count]) => {
+          const pct = (count / data.total * 100).toFixed(1);
+          return `<tr><td>${escapeHtml(speaker)}</td><td>${count}</td><td>${pct}%</td></tr>`;
+        }).join('');
+      el.innerHTML = `
+        <div class="word-search-total">"${raw}" said <strong>${data.total}</strong> time${data.total === 1 ? '' : 's'}</div>
+        <table class="ranked-table">
+          <thead><tr><th>Speaker</th><th>Count</th><th>% of mentions</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        <button class="rank-block-btn word-search-block" onclick="blockWord('${raw.replace(/'/g,"\\'")}'); renderWordSearch();">⊗ Block this word</button>
+      `;
+    }
 
     function goldShade(t) {
       const r = Math.round(122 + t * 110);

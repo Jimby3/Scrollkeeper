@@ -832,3 +832,13 @@ tr:hover .rank-block-btn { opacity: 1; }
 
 /* ── Viz panel (base) ─────────────────────────────────────────────────────── */
 .viz-panel { }
+
+/* ── Word search ──────────────────────────────────────────────────────────── */
+.word-search-row { margin-bottom: 0.75rem; }
+.word-search-input { width: 100%; max-width: 24rem; }
+.word-search-result {
+  margin-bottom: 1rem; padding: 0.85rem 1rem;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r);
+}
+.word-search-total { font-family: var(--font-heading); font-size: 0.85rem; margin-bottom: 0.5rem; }
