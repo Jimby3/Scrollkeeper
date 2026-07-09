@@ -817,6 +817,16 @@ tr:hover .rank-block-btn { opacity: 1; }
   color: var(--parchment-dim); margin-bottom: 0.85rem;
 }
 
+/* ── Session → scoped stats link ─────────────────────────────────────────── */
+.stats-insights-link { margin: 1rem 0 1.5rem; }
+.lexicon-link {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  font-family: var(--font-heading); font-size: 0.8rem; letter-spacing: 0.04em;
+  color: var(--gold-dim); text-decoration: none; transition: color 0.15s;
+}
+.lexicon-link:hover { color: var(--gold); }
+.lexicon-link svg { width: 14px; height: 14px; }
+
 /* ── Utility ──────────────────────────────────────────────────────────────── */
 .dim { color: var(--parchment-dim); }
 

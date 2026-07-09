@@ -11,9 +11,20 @@
 
 {% if stats %}
 <div class="session-stats">
-  <span class="stat"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M2 4h12v1.5H2zm0 3h12v1.5H2zm0 3h8v1.5H2z"/></svg>{{ stats.lines }} lines</span>
-  <span class="stat"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-5 6a5 5 0 0 1 10 0H3z"/></svg>{{ stats.speakers }} speakers</span>
-  {% if stats.start %}<span class="stat"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM8 4v4l2.5 2.5-1 1L7 9V4h1z"/></svg>{{ stats.start }} – {{ stats.end }}</span>{% endif %}
+  <span class="stat">
+    <svg viewBox="0 0 16 16" fill="currentColor"><path d="M2 4h12v1.5H2zm0 3h12v1.5H2zm0 3h8v1.5H2z"/></svg>
+    {{ stats.lines }} lines
+  </span>
+  <span class="stat">
+    <svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-5 6a5 5 0 0 1 10 0H3z"/></svg>
+    {{ stats.speakers }} speakers
+  </span>
+  {% if stats.start %}
+  <span class="stat">
+    <svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM8 4v4l2.5 2.5-1 1L7 9V4h1z"/></svg>
+    {{ stats.start }} – {{ stats.end }}
+  </span>
+  {% endif %}
 </div>
 {% endif %}
 
@@ -24,141 +35,36 @@
 </details>
 {% endif %}
 
-<details class="summary-wrap stats-insights">
-  <summary>Stats &amp; Insights</summary>
-  <div class="stats-insights-body">
+<div class="stats-insights-link">
+  <a href="/stats?session={{ filename | urlencode }}" class="lexicon-link">
+    <svg viewBox="0 0 16 16" fill="currentColor"><path d="M2 4h12v1.5H2zm0 3h12v1.5H2zm0 3h8v1.5H2z"/></svg>
+    View Lexicon stats for this session
+  </a>
+</div>
 
-    <div class="si-section">
-      <div class="viz-controls">
-        <div class="viz-toggle">
-          <button class="viz-btn active" onclick="setSIMode('cloud')">Cloud</button>
-          <button class="viz-btn" onclick="setSIMode('ranked')">Ranked</button>
-          <button class="viz-btn" onclick="setSIMode('grid')">Speaker Grid</button>
+<details class="summary-wrap">
+  <summary>Ask Claude</summary>
+  <div style="padding-top:0.85rem">
+    <div class="ask-panel">
+      <form hx-post="/ask" hx-target="#si-ask-response" hx-swap="innerHTML" hx-indicator=".ask-submit">
+        <div class="ask-row">
+          <input class="ask-input" type="text" name="question" placeholder="Ask about this session…" autocomplete="off">
+          <select class="ask-scope" name="scope">
+            <option value="{{ session_filename | e }}" selected>This session</option>
+            <option value="all">All sessions</option>
+            {% for s in sessions_for_scope %}
+            {% if s.filename != session_filename %}
+            <option value="{{ s.filename | e }}">{{ s.title | e }}</option>
+            {% endif %}
+            {% endfor %}
+          </select>
+          <button class="ask-submit" type="submit">Ask</button>
         </div>
-        <label class="stopword-toggle">
-          <input type="checkbox" id="si-stopword-cb" checked onchange="siRender()">
-          Hide common words
-        </label>
-      </div>
-      <div id="si-viz-cloud" class="viz-panel word-cloud"></div>
-      <div id="si-viz-ranked" class="viz-panel" style="display:none">
-        <table class="ranked-table">
-          <thead><tr><th onclick="siSortRanked('word')">Word</th><th onclick="siSortRanked('count')">Count</th><th>Frequency</th></tr></thead>
-          <tbody id="si-ranked-body"></tbody>
-        </table>
-      </div>
-      <div id="si-viz-grid" class="viz-panel" style="display:none">
-        <div id="si-speaker-grid"></div>
-      </div>
+      </form>
+      <div id="si-ask-response"></div>
     </div>
-
-    <div class="si-section">
-      <h3 class="si-heading">Ask Claude</h3>
-      <div class="ask-panel">
-        <form hx-post="/ask" hx-target="#si-ask-response" hx-swap="innerHTML" hx-indicator=".ask-submit">
-          <div class="ask-row">
-            <input class="ask-input" type="text" name="question" placeholder="Ask about this session…" autocomplete="off">
-            <select class="ask-scope" name="scope">
-              <option value="{{ session_filename | e }}" selected>This session</option>
-              <option value="all">All sessions</option>
-              {% for s in sessions_for_scope %}
-              {% if s.filename != session_filename %}
-              <option value="{{ s.filename | e }}">{{ s.title | e }}</option>
-              {% endif %}
-              {% endfor %}
-            </select>
-            <button class="ask-submit" type="submit">Ask</button>
-          </div>
-        </form>
-        <div id="si-ask-response"></div>
-      </div>
-    </div>
-
   </div>
 </details>
-
-<script>
-(function() {
-  const SI_WORD_DATA = {{ session_word_counts_json | safe }};
-  const SI_STOPWORDS = new Set({{ stopwords_json | safe }});
-  const SI_COLORS = {{ _colors_json | safe }};
-  let siMode = 'cloud';
-  let siRankSort = 'count';
-
-  function siFiltered() {
-    const hideStop = document.getElementById('si-stopword-cb').checked;
-    return Object.entries(SI_WORD_DATA)
-      .filter(([w]) => !hideStop || !SI_STOPWORDS.has(w))
-      .sort((a, b) => b[1].total - a[1].total);
-  }
-
-  window.setSIMode = function(mode) {
-    siMode = mode;
-    document.querySelectorAll('.stats-insights .viz-btn').forEach(b => b.classList.remove('active'));
-    event.target.classList.add('active');
-    ['cloud','ranked','grid'].forEach(m => {
-      document.getElementById('si-viz-' + m).style.display = m === mode ? '' : 'none';
-    });
-    siRender();
-  };
-
-  window.siSortRanked = function(col) { siRankSort = col; siRender(); };
-
-  window.siRender = function() {
-    if (siMode === 'cloud') {
-      const words = siFiltered().slice(0, 80);
-      const maxC = words.length ? words[0][1].total : 1;
-      const minC = words.length ? words[words.length-1][1].total : 1;
-      document.getElementById('si-viz-cloud').innerHTML = words.map(([word, data]) => {
-        const t = maxC === minC ? 1 : (data.total - minC) / (maxC - minC);
-        const size = (0.8 + t * 1.8).toFixed(2);
-        const rot = ((word.charCodeAt(0) * 7 + word.charCodeAt(word.length-1) * 13) % 17 - 8);
-        return `<a href="/?q=${encodeURIComponent(word)}" class="cloud-word"
-          style="font-size:${size}rem;transform:rotate(${rot}deg)"
-          title="${word}: ${data.total}">${word}</a>`;
-      }).join('') || '<p class="dim">No data.</p>';
-    } else if (siMode === 'ranked') {
-      const words = siFiltered();
-      const maxC = words.length ? words[0][1].total : 1;
-      const sorted = siRankSort === 'word' ? [...words].sort((a,b)=>a[0].localeCompare(b[0])) : words;
-      document.getElementById('si-ranked-body').innerHTML = sorted.map(([word, data]) =>
-        `<tr><td><a href="/?q=${encodeURIComponent(word)}">${word}</a></td>
-         <td>${data.total}</td>
-         <td><div class="freq-bar" style="width:${(data.total/maxC*100).toFixed(1)}%"></div></td></tr>`
-      ).join('');
-    } else {
-      const words = siFiltered().slice(0, 30);
-      const speakers = [...new Set(Object.values(SI_WORD_DATA).flatMap(d => Object.keys(d.by_speaker)))];
-      if (!words.length || !speakers.length) {
-        document.getElementById('si-speaker-grid').innerHTML = '<p class="dim">No data.</p>';
-        return;
-      }
-      const maxCell = Math.max(...words.flatMap(([,d]) => speakers.map(s => d.by_speaker[s] || 0)));
-      let html = `<div class="sg-wrap" style="grid-template-columns: 8rem repeat(${speakers.length}, 1fr)">`;
-      html += '<div class="sg-header"></div>';
-      speakers.forEach(s => {
-        const color = SI_COLORS[Math.abs(s.split('').reduce((a,c)=>a+c.charCodeAt(0),0)) % SI_COLORS.length];
-        html += `<div class="sg-header" style="color:${color}">${s}</div>`;
-      });
-      words.forEach(([word, data]) => {
-        html += `<div class="sg-word"><a href="/?q=${encodeURIComponent(word)}">${word}</a></div>`;
-        speakers.forEach(s => {
-          const count = data.by_speaker[s] || 0;
-          const opacity = maxCell > 0 ? count / maxCell : 0;
-          html += `<div class="sg-cell" style="background:rgba(123,104,238,${opacity.toFixed(2)})" title="${s}: ${count}">${count || ''}</div>`;
-        });
-      });
-      html += '</div>';
-      document.getElementById('si-speaker-grid').innerHTML = html;
-    }
-  };
-
-  // Only render when opened (perf: skip if no data)
-  document.querySelector('.stats-insights').addEventListener('toggle', function() {
-    if (this.open) siRender();
-  });
-})();
-</script>
 
 {% if speakers %}
 <div class="speaker-filter" id="speaker-filter">
@@ -200,20 +106,17 @@
 </div>
 
 <script>
-// ── Reading progress ─────────────────────────────────────────────────────────
+/* ── Reading progress ───────────────────────────────────────────────────────── */
 const bar = document.getElementById('progress-bar');
 function updateProgress() {
   const scrolled = window.scrollY;
-  const total = document.documentElement.scrollHeight - window.innerHeight;
+  const total    = document.documentElement.scrollHeight - window.innerHeight;
   bar.style.width = total > 0 ? (scrolled / total * 100) + '%' : '0%';
 }
 window.addEventListener('scroll', updateProgress, { passive: true });
 
-// ── Speaker filter ───────────────────────────────────────────────────────────
-function toggleSpeaker(chip) {
-  chip.classList.toggle('active');
-  updateFilter();
-}
+/* ── Speaker filter ─────────────────────────────────────────────────────────── */
+function toggleSpeaker(chip) { chip.classList.toggle('active'); updateFilter(); }
 function resetFilter() {
   document.querySelectorAll('.speaker-chip').forEach(c => c.classList.add('active'));
   updateFilter();
@@ -227,20 +130,19 @@ function updateFilter() {
   });
 }
 
-// ── Copy line ────────────────────────────────────────────────────────────────
+/* ── Copy line ──────────────────────────────────────────────────────────────── */
 function copyLine(btn) {
-  const line = btn.closest('.line');
+  const line    = btn.closest('.line');
   const speaker = line.querySelector('.speaker')?.textContent ?? '';
-  const time = line.querySelector('.time')?.textContent?.trim() ?? '';
-  const text = line.querySelector('.text')?.textContent ?? '';
-  const formatted = `[${speaker} ${time}]: ${text}`;
-  navigator.clipboard.writeText(formatted).then(() => {
+  const time    = line.querySelector('.time')?.textContent?.trim() ?? '';
+  const text    = line.querySelector('.text')?.textContent ?? '';
+  navigator.clipboard.writeText(`[${speaker} ${time}]: ${text}`).then(() => {
     btn.classList.add('copied');
     setTimeout(() => btn.classList.remove('copied'), 1500);
   });
 }
 
-// ── Query highlight from search jump ─────────────────────────────────────────
+/* ── Query highlight from search jump ──────────────────────────────────────── */
 const urlQ = new URLSearchParams(location.search).get('q');
 if (urlQ) {
   const safe = urlQ.replace(/[<>"'&]/g, '');
@@ -252,13 +154,10 @@ if (urlQ) {
   }
 }
 
-// ── Scroll to hash ───────────────────────────────────────────────────────────
+/* ── Scroll to hash ─────────────────────────────────────────────────────────── */
 if (location.hash) {
   const el = document.querySelector(location.hash);
-  if (el) {
-    // Small delay lets the browser finish layout before we scroll
-    setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
-  }
+  if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
 }
 </script>
 {% endblock %}

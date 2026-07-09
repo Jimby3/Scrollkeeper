@@ -176,3 +176,15 @@ def test_ask_route_empty_question(tmp_path, monkeypatch):
     resp = client.post("/ask", data={"question": "", "scope": "all"})
     assert resp.status_code == 200
     assert "enter a question" in resp.text.lower()
+
+
+def test_session_route_links_to_scoped_stats(tmp_path, monkeypatch):
+    import web as web_module
+    monkeypatch.setattr(web_module, "TRANSCRIPTS_DIR", tmp_path)
+    make_transcript(tmp_path, "2026-01-01_session.txt", ["[Alice 10:00:00]: griffon"])
+
+    from fastapi.testclient import TestClient
+    client = TestClient(web_module.app)
+    resp = client.get("/session/2026-01-01_session.txt")
+    assert resp.status_code == 200
+    assert "/stats?session=2026-01-01_session.txt" in resp.text
