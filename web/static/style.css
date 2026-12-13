@@ -842,3 +842,9 @@ tr:hover .rank-block-btn { opacity: 1; }
   border-radius: var(--r);
 }
 .word-search-total { font-family: var(--font-heading); font-size: 0.85rem; margin-bottom: 0.5rem; }
+.word-search-tables { display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+.word-search-tables .ranked-table { flex: 1 1 220px; min-width: 220px; }
+
+/* ── Banished words (collapsed) ───────────────────────────────────────────── */
+.banished-words-wrap { margin-top: 1rem; }
+.bl-count { color: var(--parchment-dim); font-weight: 400; margin-left: 0.3rem; }

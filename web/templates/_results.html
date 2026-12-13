@@ -1,0 +1,28 @@
+{% if not results %}
+<div class="no-results">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35M11 8v6M8 11h6"/></svg>
+  <p>No matches for "<strong>{{ query | e }}</strong>"</p>
+</div>
+{% else %}
+{% for r in results %}
+<div class="result-card" style="animation-delay: {{ loop.index0 * 40 }}ms">
+  <div class="result-header">
+    <a href="/session/{{ r.filename }}" class="result-title">{{ r.title }}</a>
+    <span class="hit-count">{{ r.hits | length }} match{% if r.hits | length != 1 %}es{% endif %}</span>
+  </div>
+  {% for hit in r.hits[:5] %}
+  <div class="hit">
+    <a href="/session/{{ r.filename }}?q={{ query | urlencode }}#line-{{ hit.line_num }}" class="jump-link">↳ line {{ hit.line_num }}</a>
+    <div class="context">
+      {% for line in hit.context %}
+      <div class="ctx-line{% if loop.index0 == hit.match_idx %} match{% endif %}">{{ highlight(line, query) | safe }}</div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endfor %}
+  {% if r.hits | length > 5 %}
+  <div class="more-hits">+{{ r.hits | length - 5 }} more — <a href="/session/{{ r.filename }}?q={{ query | urlencode }}">view full session</a></div>
+  {% endif %}
+</div>
+{% endfor %}
+{% endif %}

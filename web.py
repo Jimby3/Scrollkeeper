@@ -2,6 +2,7 @@
 import argparse
 import html as _html
 import re
+import time as _time
 from pathlib import Path
 
 import tomli
@@ -23,13 +24,25 @@ app = FastAPI()
 app.mount("/static", StaticFiles(directory="web/static"), name="static")
 templates = Jinja2Templates(directory="web/templates")
 
+# Cache-busting query param for static assets — bumps whenever the process
+# restarts (i.e. whenever a rebuild/redeploy happens), so browsers don't
+# hold onto a stale style.css/wordblock.js across deploys.
+STATIC_VERSION = str(int(_time.time()))
+templates.env.globals["static_version"] = STATIC_VERSION
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 _LINE_RE = re.compile(r'^\[(.+?) (\d{2}:\d{2}:\d{2})\]: (.+)$')
 
 _COLORS = [
-    "#7b68ee", "#2a9d8f", "#e63946", "#e9c46a",
-    "#f4a261", "#a8dadc", "#b5838d", "#52b788",
+    "#e05555",  # red
+    "#e89438",  # orange
+    "#78c050",  # lime
+    "#30b8a8",  # teal
+    "#5080e8",  # blue
+    "#a050d8",  # purple
+    "#e04898",  # pink
+    "#50c890",  # mint
 ]
 
 
@@ -46,18 +59,18 @@ def parse_line(raw: str) -> dict | None:
 
 def format_title(filename: str) -> str:
     stem = filename.removesuffix("_session.txt").removesuffix(".txt")
-    # Campaign_S##_YYYY-MM-DD (item 6 tagging)
-    m = re.match(r'^(.+?)_S(\d+)_(\d{4}-\d{2}-\d{2})$', stem)
+    # S##_YYYY-MM-DD or S##_Campaign_YYYY-MM-DD (daily with session number)
+    m = re.match(r'^S(\d+)_(?:.+_)?(\d{4}-\d{2}-\d{2})$', stem)
     if m:
-        return f"{m.group(1)} — Session {int(m.group(2))} — {m.group(3)}"
-    # YYYY-MM-DD[T_]HH-MM-SS (legacy per-session)
-    m = re.match(r'^(\d{4}-\d{2}-\d{2})[T_](\d{2})-(\d{2})', stem)
-    if m:
-        return f"{m.group(1)} {m.group(2)}:{m.group(3)}"
-    # YYYY-MM-DD (daily file)
+        return f"Session {int(m.group(1))}"
+    # YYYY-MM-DD (legacy daily file)
     m = re.match(r'^(\d{4}-\d{2}-\d{2})$', stem)
     if m:
         return m.group(1)
+    # YYYY-MM-DD[T_]HH-MM-SS (legacy per-session files — hidden from index)
+    m = re.match(r'^(\d{4}-\d{2}-\d{2})[T_](\d{2})-(\d{2})', stem)
+    if m:
+        return f"{m.group(1)} {m.group(2)}:{m.group(3)}"
     return stem
 
 
@@ -70,6 +83,7 @@ def highlight(text: str, query: str) -> str:
 
 
 _DAILY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}\.txt$')
+_SESSION_DAILY_RE = re.compile(r'^S\d+_.*\d{4}-\d{2}-\d{2}\.txt$')
 
 _STOPWORDS = {
     'the','a','an','is','are','was','were','i','you','we','they','it',
@@ -96,7 +110,7 @@ _WORD_RE = re.compile(r"[a-z]+(?:'[a-z]+)?")
 
 def compute_stats(files: list) -> dict:
     from collections import defaultdict
-    word_counts: dict = defaultdict(lambda: {"total": 0, "by_speaker": defaultdict(int)})
+    word_counts: dict = defaultdict(lambda: {"total": 0, "by_speaker": defaultdict(int), "by_session": defaultdict(int)})
     speakers: dict = defaultdict(lambda: {"lines": 0, "words": 0, "sessions": set(), "color": ""})
     sessions = []
 
@@ -105,6 +119,7 @@ def compute_stats(files: list) -> dict:
             lines = Path(f).read_text(encoding="utf-8").splitlines()
         except OSError:
             continue
+        session_filename = Path(f).name
         session_lines = 0
         for line in lines:
             p = parse_line(line)
@@ -120,9 +135,10 @@ def compute_stats(files: list) -> dict:
             for w in words:
                 word_counts[w]["total"] += 1
                 word_counts[w]["by_speaker"][name] += 1
+                word_counts[w]["by_session"][session_filename] += 1
         sessions.append({
-            "filename": Path(f).name,
-            "title": format_title(Path(f).name),
+            "filename": session_filename,
+            "title": format_title(session_filename),
             "lines": session_lines,
             "mtime": Path(f).stat().st_mtime if Path(f).exists() else 0,
         })
@@ -131,7 +147,7 @@ def compute_stats(files: list) -> dict:
 
     all_words = sorted(word_counts.items(), key=lambda x: x[1]["total"], reverse=True)
     word_counts_out = {
-        w: {"total": d["total"], "by_speaker": dict(d["by_speaker"])}
+        w: {"total": d["total"], "by_speaker": dict(d["by_speaker"]), "by_session": dict(d["by_session"])}
         for w, d in all_words
     }
 
@@ -201,7 +217,20 @@ def build_context(scope: str, transcripts_dir: Path = None, max_chars: int = 100
 
 
 def _is_session(f: Path) -> bool:
-    return f.name.endswith("_session.txt") or bool(_DAILY_RE.match(f.name))
+    if f.name.startswith('.'):
+        return False
+    if bool(_SESSION_DAILY_RE.match(f.name)) or bool(_DAILY_RE.match(f.name)):
+        return True
+    # Only show _session.txt files if no daily file exists for that date
+    if f.name.endswith("_session.txt"):
+        date = re.search(r'(\d{4}-\d{2}-\d{2})', f.name)
+        if date:
+            has_daily = any(
+                bool(_SESSION_DAILY_RE.match(p.name)) and date.group(1) in p.name
+                for p in f.parent.iterdir()
+            )
+            return not has_daily
+    return False
 
 
 def get_sessions() -> list[dict]:
@@ -341,9 +370,12 @@ async def stats_view(request: Request, session: str = "all"):
         ) if TRANSCRIPTS_DIR.exists() else []
 
     stats = compute_stats(files)
+    session_titles = {s["filename"]: s["title"] for s in stats["sessions"]}
     return templates.TemplateResponse(request, "stats.html", {
         "stats": stats,
         "word_counts_json": _json.dumps(stats["word_counts"]),
+        "speakers_json": _json.dumps(stats["speakers"]),
+        "session_titles_json": _json.dumps(session_titles),
         "stopwords_json": _json.dumps(list(_STOPWORDS)),
         "_colors_json": _json.dumps(_COLORS),
         "sessions_for_scope": get_sessions(),

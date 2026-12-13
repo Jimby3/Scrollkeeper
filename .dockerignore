@@ -1,0 +1,10 @@
+.venv/
+node-bot/node_modules/
+transcripts/
+recordings/
+debug_audio/
+logs/
+config.toml
+__pycache__/
+*.pyc
+.git/

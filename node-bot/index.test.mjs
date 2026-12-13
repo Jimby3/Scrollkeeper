@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { makeSessionId, writeWav, transcriptCommand, makeTranscriptFilename, makeSessionHeader, makeDailyFilename, appendToDaily, buildSummaryInput, findTranscriptFile, recapCommand } from './index.js';
+import { makeSessionId, writeWav, transcriptCommand, makeTranscriptFilename, makeSessionHeader, makeDailyFilename, appendToDaily, buildSummaryInput, findTranscriptFile, recapCommand, silenceBytesForGap } from './index.js';
 
 test('makeSessionId returns ISO-like string with no colons', () => {
   const id = makeSessionId();
@@ -93,16 +93,23 @@ test('makeSessionHeader: neither — returns null', () => {
 
 // --- makeDailyFilename ---
 
-test('makeDailyFilename: with campaign', () => {
+test('makeDailyFilename: session number + campaign', () => {
   assert.equal(
-    makeDailyFilename('Stormhaven', '2026-05-06'),
-    'Stormhaven_2026-05-06.txt',
+    makeDailyFilename('Stormhaven', 21, '2026-05-06'),
+    'S21_Stormhaven_2026-05-06.txt',
   );
 });
 
-test('makeDailyFilename: no campaign', () => {
+test('makeDailyFilename: session number, no campaign', () => {
   assert.equal(
-    makeDailyFilename(null, '2026-05-06'),
+    makeDailyFilename(null, 21, '2026-05-06'),
+    'S21_2026-05-06.txt',
+  );
+});
+
+test('makeDailyFilename: no session number, no campaign', () => {
+  assert.equal(
+    makeDailyFilename(null, null, '2026-05-06'),
     '2026-05-06.txt',
   );
 });
@@ -260,4 +267,22 @@ test('findTranscriptFile: multiple matches for same session picks most recent', 
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// --- silenceBytesForGap ---
+
+test('silenceBytesForGap: gap <= 20ms returns 0', () => {
+  assert.equal(silenceBytesForGap(0), 0);
+  assert.equal(silenceBytesForGap(20), 0);
+});
+
+test('silenceBytesForGap: writes full gap with no cap', () => {
+  const BYTES_PER_SECOND = 48000 * 2 * 2; // 192000
+  // 5-minute gap — old code capped at 30s, new code writes the full amount
+  assert.equal(silenceBytesForGap(300_000), Math.round(300 * BYTES_PER_SECOND));
+});
+
+test('silenceBytesForGap: 1 second gap produces correct byte count', () => {
+  const BYTES_PER_SECOND = 48000 * 2 * 2;
+  assert.equal(silenceBytesForGap(1000), BYTES_PER_SECOND);
 });

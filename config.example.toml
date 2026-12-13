@@ -33,4 +33,4 @@ ai_summary = false
 # enabled = true
 # url = "http://wikijs:3000"      # internal Docker URL (use localhost:3001 if running outside Docker)
 # api_key = "YOUR_WIKI_API_KEY"
-# scrollkeeper_url = "http://your-host:3000"  # public URL of the web UI, used in page links
+# scrollkeeper_url = "http://localhost:3000"  # replace with the public Cloudflare URL when tunneling

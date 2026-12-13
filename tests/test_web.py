@@ -23,6 +23,15 @@ def test_compute_stats_word_counts(tmp_path):
     assert result["word_counts"]["fireball"]["by_speaker"]["Bob"] == 1
 
 
+def test_compute_stats_word_counts_by_session(tmp_path):
+    from web import compute_stats
+    f1 = make_transcript(tmp_path, "2026-01-01_session.txt", ["[Alice 10:00:00]: dragon dragon"])
+    f2 = make_transcript(tmp_path, "2026-01-02_session.txt", ["[Bob 10:00:00]: dragon"])
+    result = compute_stats([f1, f2])
+    assert result["word_counts"]["dragon"]["by_session"]["2026-01-01_session.txt"] == 2
+    assert result["word_counts"]["dragon"]["by_session"]["2026-01-02_session.txt"] == 1
+
+
 def test_compute_stats_speakers(tmp_path):
     from web import compute_stats
     f = make_transcript(tmp_path, "2026-01-01_session.txt", [
@@ -110,6 +119,17 @@ def test_stats_route_returns_200(tmp_path, monkeypatch):
     resp = client.get("/stats")
     assert resp.status_code == 200
     assert "dragon" in resp.text
+
+
+def test_stats_route_includes_session_titles_json(tmp_path, monkeypatch):
+    import web as web_module
+    monkeypatch.setattr(web_module, "TRANSCRIPTS_DIR", tmp_path)
+    make_transcript(tmp_path, "S05_2026-01-01_session.txt", ["[Alice 10:00:00]: dragon"])
+    from fastapi.testclient import TestClient
+    client = TestClient(web_module.app)
+    resp = client.get("/stats")
+    assert resp.status_code == 200
+    assert '"S05_2026-01-01_session.txt": "Session 5"' in resp.text
 
 
 def test_stats_route_scoped_to_session(tmp_path, monkeypatch):

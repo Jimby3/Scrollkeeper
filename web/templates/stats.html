@@ -36,8 +36,6 @@
     </label>
   </div>
 
-  <div id="blocklist-panel" class="blocklist-inline"></div>
-
   <div id="viz-cloud" class="viz-panel word-cloud" style="margin-top:0.75rem"></div>
 
   <div id="viz-ranked" class="viz-panel" style="display:none">
@@ -55,10 +53,17 @@
     <div id="speaker-grid"></div>
   </div>
 
+  <details class="summary-wrap banished-words-wrap">
+    <summary>Banished Words <span id="blocklist-count" class="bl-count"></span></summary>
+    <div id="blocklist-panel" class="blocklist-inline"></div>
+  </details>
+
   <script>
-    const WORD_DATA  = {{ word_counts_json | safe }};
-    const STOPWORDS  = new Set({{ stopwords_json | safe }});
-    const _COLORS    = {{ _colors_json | safe }};
+    const WORD_DATA      = {{ word_counts_json | safe }};
+    const SPEAKERS_DATA  = {{ speakers_json | safe }};
+    const SESSION_TITLES = {{ session_titles_json | safe }};
+    const STOPWORDS      = new Set({{ stopwords_json | safe }});
+    const _COLORS        = {{ _colors_json | safe }};
     let currentMode  = 'cloud';
     let rankSortCol  = 'count';
 
@@ -76,19 +81,69 @@
         el.innerHTML = `<p class="dim" style="font-style:italic">"${escapeHtml(raw)}" hasn't been said in this scope.</p>`;
         return;
       }
-      const rows = Object.entries(data.by_speaker)
+      const speakerRows = Object.entries(data.by_speaker)
         .sort((a, b) => b[1] - a[1])
         .map(([speaker, count]) => {
           const pct = (count / data.total * 100).toFixed(1);
           return `<tr><td>${escapeHtml(speaker)}</td><td>${count}</td><td>${pct}%</td></tr>`;
         }).join('');
+      const sessionRows = Object.entries(data.by_session)
+        .sort((a, b) => b[1] - a[1])
+        .map(([filename, count]) => {
+          const pct   = (count / data.total * 100).toFixed(1);
+          const title = SESSION_TITLES[filename] || filename;
+          return `<tr><td><a href="/session/${encodeURIComponent(filename)}">${escapeHtml(title)}</a></td><td>${count}</td><td>${pct}%</td></tr>`;
+        }).join('');
       el.innerHTML = `
         <div class="word-search-total">"${raw}" said <strong>${data.total}</strong> time${data.total === 1 ? '' : 's'}</div>
-        <table class="ranked-table">
-          <thead><tr><th>Speaker</th><th>Count</th><th>% of mentions</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
+        <div class="word-search-tables">
+          <table class="ranked-table">
+            <thead><tr><th>Speaker</th><th>Count</th><th>% of mentions</th></tr></thead>
+            <tbody>${speakerRows}</tbody>
+          </table>
+          <table class="ranked-table">
+            <thead><tr><th>Session</th><th>Count</th><th>% of mentions</th></tr></thead>
+            <tbody>${sessionRows}</tbody>
+          </table>
+        </div>
         <button class="rank-block-btn word-search-block" onclick="blockWord('${raw.replace(/'/g,"\\'")}'); renderWordSearch();">⊗ Block this word</button>
+      `;
+    }
+
+    function jumpToWord(word) {
+      const input = document.getElementById('word-search-input');
+      input.value = word;
+      renderWordSearch();
+    }
+
+    function showSpeakerWords(name) {
+      const el = document.getElementById('speaker-words-result');
+      if (!el) return;
+      const info = SPEAKERS_DATA[name];
+      if (!info || !info.words) {
+        el.style.display = '';
+        el.innerHTML = '<p class="dim" style="font-style:italic">No data.</p>';
+        return;
+      }
+      const grandTotal = Object.values(SPEAKERS_DATA).reduce((a, s) => a + s.words, 0);
+      const hideStop = document.getElementById('stopword-cb').checked;
+      const words = Object.entries(WORD_DATA)
+        .filter(([w, d]) => d.by_speaker[name] && (!hideStop || !isStopword(w)) && !WordBlocklist.has(w))
+        .map(([w, d]) => {
+          const count = d.by_speaker[name];
+          const signature = d.total >= 3 ? (count / d.total) / (info.words / grandTotal) : 0;
+          return { word: w, count, signature };
+        })
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 20);
+      el.style.display = '';
+      const rows = words.map(w => `<tr><td>${w.word}${w.signature > 1.5 ? ' <span class="sig-star" title="Says this disproportionately more than others">★</span>' : ''}</td><td>${w.count}</td></tr>`).join('');
+      el.innerHTML = `
+        <div class="word-search-total">${escapeHtml(name)}'s top words</div>
+        <table class="ranked-table">
+          <thead><tr><th>Word</th><th>Count</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="2" class="dim">No words to show.</td></tr>'}</tbody>
+        </table>
       `;
     }
 
@@ -133,6 +188,8 @@
       const el = document.getElementById(panelId);
       if (!el) return;
       const words = WordBlocklist.list();
+      const countEl = document.getElementById('blocklist-count');
+      if (countEl) countEl.textContent = words.length ? `(${words.length})` : '';
       if (!words.length) { el.classList.remove('has-items'); el.innerHTML = ''; return; }
       el.classList.add('has-items');
       el.innerHTML = `<span class="bl-label">⊗ Banished:</span>
@@ -158,9 +215,10 @@
         const fd   = (3.2 + Math.random() * 3.2).toFixed(1);
         const fdel = (Math.random() * 3).toFixed(1);
         return `<span class="cloud-word-wrap" style="--fd:${fd}s;--fdelay:${fdel}s">
-          <a href="/?q=${encodeURIComponent(word)}" class="cloud-word"
+          <a href="#" class="cloud-word"
              style="font-size:${size}rem;transform:rotate(${rot}deg);color:${goldShade(t)}"
-             title="${word}: ${data.total}">${word}</a>
+             title="${word}: ${data.total}"
+             onclick="jumpToWord('${word.replace(/'/g,"\\'")}'); return false;">${word}</a>
           <button class="cloud-block-btn" onclick="blockWord('${word.replace(/'/g,"\\'")}')">×</button>
         </span>`;
       }).join('');
@@ -176,7 +234,7 @@
         const pct = (data.total / maxC * 100).toFixed(1);
         return `<tr>
           <td>
-            <a href="/?q=${encodeURIComponent(word)}">${word}</a>
+            <a href="#" onclick="jumpToWord('${word.replace(/'/g,"\\'")}'); return false;">${word}</a>
             <button class="rank-block-btn" onclick="blockWord('${word.replace(/'/g,"\\'")}')">⊗</button>
           </td>
           <td>${data.total}</td>
@@ -200,7 +258,7 @@
         html += `<div class="sg-header" style="color:${color}">${s}</div>`;
       });
       words.forEach(([word, data]) => {
-        html += `<div class="sg-word"><a href="/?q=${encodeURIComponent(word)}">${word}</a></div>`;
+        html += `<div class="sg-word"><a href="#" onclick="jumpToWord('${word.replace(/'/g,"\\'")}'); return false;">${word}</a></div>`;
         speakers.forEach(s => {
           const count   = data.by_speaker[s] || 0;
           const opacity = maxCell > 0 ? (count / maxCell) : 0;
@@ -221,7 +279,7 @@
   <h2>The Company</h2>
   <div class="speaker-leaderboard">
     {% for name, info in stats.speakers.items() %}
-    <div class="lb-row">
+    <div class="lb-row lb-clickable" data-speaker="{{ name | e }}" onclick="showSpeakerWords(this.dataset.speaker)">
       <span class="lb-name" style="color: {{ info.color }}">{{ name | e }}</span>
       <span class="lb-stat">{{ info.lines }} lines</span>
       <span class="lb-stat">{{ info.words }} words</span>
@@ -229,12 +287,13 @@
     </div>
     {% endfor %}
   </div>
+  <div id="speaker-words-result" class="word-search-result" style="display:none"></div>
 </section>
 
 <section class="stats-section">
   <h2>The Chronicle</h2>
   <div class="activity-chart">
-    {% set max_lines = stats.sessions | map(attribute='lines') | max | default(1) %}
+    {% set max_lines = (stats.sessions | map(attribute='lines') | max | default(1)) or 1 %}
     {% for s in stats.sessions %}
     <div class="activity-bar-wrap" title="{{ s.title }}: {{ s.lines }} lines">
       <div class="activity-bar" style="height: {{ (s.lines / max_lines * 100) | int }}%"></div>

@@ -1,70 +1,54 @@
-# Scrollkeeper
+![Scrollkeeper](docs/banner.svg)
 
-A Discord bot that joins your DnD voice channel, records every player's audio, and saves an attributed transcript when the session ends.
+Scrollkeeper gives a D&D group a searchable transcript and a campaign wiki from each Discord session.
 
-```
-[DungeonMaster 00:00:03]: Alright, we pick up where we left off
-[Gandalf 00:00:08]: I roll to seduce the dragon
-[DungeonMaster 00:00:11]: Roll with disadvantage
-```
+![A wiki page for the NPC Arcturus, with his role, his estate, and what he told the party in each session.](docs/media/wiki.png)
 
-## Requirements
+## What it does
 
-- Python 3.10+
-- `ffmpeg` and `libopus0` installed (`sudo apt install -y ffmpeg libopus0`)
+- Records each player on a separate track, so every line has the right speaker.
+- Transcribes during the session with faster-whisper, on a CPU or a GPU.
+- Merges the tracks by word time, so an interruption lands where it happened.
+- Writes wiki pages for NPCs, locations, items, and factions after the session, and adds to them later.
+- Serves the transcripts in a web page with search and word statistics for each speaker.
 
-## Setup
+## Quick start
 
-```bash
-# 1. Create virtualenv and install dependencies
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+You need Docker with Compose and a [Discord bot token](https://discord.com/developers/applications).
 
-# openai-whisper may need this flag on some systems:
-# pip install --no-build-isolation openai-whisper==20231117
-
-# 2. Copy config and fill in your token + channel name
-cp config.example.toml config.toml
+```sh
+git clone https://github.com/Jimby3/Scrollkeeper.git && cd Scrollkeeper
+cp config.example.toml config.toml   # set token
+docker compose up -d --build
 ```
 
-Edit `config.toml`:
+Join a voice channel and run `/record start`. Run `/record stop` to get the transcript. It is at `http://localhost:3000`.
 
-```toml
-token = "YOUR_BOT_TOKEN"
-target_channel = "Sessions"   # exact name of your DnD voice channel
-whisper_model = "medium"      # tiny | base | small | medium | large
-output_dir = "./transcripts"
+The wiki needs a one-time setup and the Claude CLI. The steps are in [docs/OPERATIONS.md](docs/OPERATIONS.md).
+
+## Test
+
+```sh
+cp -n config.example.toml config.toml
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt httpx
+.venv/bin/python -m pytest tests
+(cd node-bot && npm install && npm test)
 ```
 
-## Running
+## Architecture
 
-```bash
-source .venv/bin/activate
-python bot.py
+```mermaid
+flowchart LR
+  D[Discord voice] -->|one Opus stream per player| B[Node.js bot]
+  B -->|PCM files| T[Whisper worker]
+  T -->|merged text| F[(Transcripts)]
+  F --> W[FastAPI web page]
+  F --> S[wiki_sync.py] --> C[Claude CLI]
+  S --> J[Wiki.js]
 ```
 
-The bot will print `Logged in as Scrollkeeper` when ready. The first time it transcribes a session it will download the Whisper model (~1.5 GB for `medium`) — this only happens once.
+The bot writes raw audio for each player to disk. A Python worker transcribes each track and returns word times. `merger.py` joins the words into one timeline. `wiki_sync.py` asks Claude for the named entities, then creates or extends the Wiki.js pages over GraphQL.
 
-## Usage
+## Status
 
-### Automatic
-
-Join the voice channel named in `target_channel` — the bot joins automatically and starts recording. When the last person leaves, it stops, transcribes, and saves the transcript.
-
-### Manual commands
-
-| Command | What it does |
-|---|---|
-| `/record start` | Bot joins your current voice channel and starts recording |
-| `/record stop` | Stops recording and saves the transcript |
-| `/record status` | Shows how long the current session has been recording |
-
-Transcripts are saved to `./transcripts/` as `YYYY-MM-DD_HH-MM-SS_session.txt`.
-
-## Tips
-
-- The bot posts a message in the text channel when recording starts and when the transcript is saved
-- If the bot crashes mid-session, it saves whatever audio was buffered before exiting
-- To get better transcription of fantasy names and DnD jargon, `large` model is more accurate but slower (~3x)
-- Transcripts are plain text — easy to paste into ChatGPT for a session summary
+In use by one D&D group.

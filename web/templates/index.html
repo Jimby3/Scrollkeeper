@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="index-hero">
+  <p class="hero-tagline">Every word. Every roll. Every moment.</p>
+</div>
+
+<form id="sf"
+      hx-get="/search"
+      hx-trigger="keyup changed delay:300ms from:input[name=q], change from:input[name=sort]"
+      hx-target="#results"
+      hx-include="#sf"
+      class="search-wrap">
+  <div class="search-box">
+    <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+      <circle cx="8.5" cy="8.5" r="5.5"/><path d="M14 14l3.5 3.5"/>
+    </svg>
+    <input type="text" name="q" placeholder="Search the annals…" class="search-input" autocomplete="off" autofocus id="search-q">
+    <span class="search-hint">/</span>
+  </div>
+  <div class="sort-bar">
+    <label><input type="radio" name="sort" value="best" checked> Best Match</label>
+    <label><input type="radio" name="sort" value="newest"> Newest First</label>
+    <label><input type="radio" name="sort" value="oldest"> Oldest First</label>
+  </div>
+</form>
+
+<div id="results" class="results-area">
+  {% include "_session_list.html" %}
+</div>
+
+<script>
+document.addEventListener('keydown', e => {
+  const inp = document.getElementById('search-q');
+  if (e.key === '/' && document.activeElement !== inp) {
+    e.preventDefault(); inp.focus(); inp.select();
+  }
+  if (e.key === 'Escape' && document.activeElement === inp) inp.blur();
+});
+</script>
+{% endblock %}

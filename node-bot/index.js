@@ -41,7 +41,22 @@ const PYTHON_CMD = cfg.python ?? 'python3';
 const POST_TRANSCRIPT = cfg.post_transcript ?? false;
 const SAVE_AUDIO = cfg.save_audio ?? false;
 const CAMPAIGN = cfg.campaign ?? null;
-const SESSION_NUMBER = cfg.session_number != null ? Number(cfg.session_number) : null;
+
+// Auto-incrementing session number — bumps on each new calendar day, stable within a day.
+// Computed fresh at each recording start (not at process start), since the bot
+// process runs continuously across days (`restart: unless-stopped`).
+const SESSION_STATE_PATH = resolve(OUTPUT_DIR, '.session_state.json');
+function loadSessionState() {
+  try { return JSON.parse(readFileSync(SESSION_STATE_PATH, 'utf8')); } catch { return null; }
+}
+function getSessionNumber() {
+  const today = new Date().toLocaleDateString('en-CA');
+  const state = loadSessionState();
+  if (state && state.date === today) return state.number;
+  const next = state ? state.number + 1 : (cfg.session_number ?? 1);
+  writeFileSync(SESSION_STATE_PATH, JSON.stringify({ date: today, number: next }));
+  return next;
+}
 const AI_SUMMARY = cfg.ai_summary ?? false;
 const WIKI_SYNC = cfg.wiki?.enabled ?? false;
 const TRANSCRIBE_INTERVAL_MS = (cfg.transcribe_interval_secs ?? 15) * 1000;
@@ -53,8 +68,15 @@ const BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH;
 
 // --- Exported pure functions and command builders (used by tests) ---
 
+export function silenceBytesForGap(gapMs) {
+  if (gapMs <= 20) return 0;
+  return Math.round(gapMs / 1000 * BYTES_PER_SECOND);
+}
+
 export function makeSessionId() {
-  return new Date().toISOString().slice(0, 19).replace(/:/g, '-');
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
 }
 
 export function writeWav(pcmBuffer) {
@@ -97,9 +119,12 @@ export function makeSessionHeader(campaign, sessionNumber, dateStr) {
   return '# ' + parts.join(' — ') + '\n';
 }
 
-export function makeDailyFilename(campaign, dateStr) {
-  if (campaign) return `${campaign}_${dateStr}.txt`;
-  return `${dateStr}.txt`;
+export function makeDailyFilename(campaign, sessionNumber, dateStr) {
+  const parts = [];
+  if (sessionNumber != null) parts.push(`S${String(sessionNumber).padStart(2, '0')}`);
+  if (campaign) parts.push(campaign);
+  parts.push(dateStr);
+  return parts.join('_') + '.txt';
 }
 
 export function appendToDaily(transcriptPath, dailyPath) {
@@ -187,22 +212,24 @@ async function startSession(channel) {
   mkdirSync(dir, { recursive: true });
   mkdirSync(OUTPUT_DIR, { recursive: true });
 
+  const sessionNumber = getSessionNumber();
   const now = new Date();
-  const dateStr = now.toISOString().slice(0, 10);
-  const transcriptPath = join(OUTPUT_DIR, makeDailyFilename(CAMPAIGN, dateStr));
+  const dateStr = now.toLocaleDateString('en-CA');
+  const sessionFilename = makeTranscriptFilename(CAMPAIGN, sessionNumber, dateStr) ?? `${id}_session.txt`;
+  const transcriptPath = join(OUTPUT_DIR, sessionFilename);
 
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
-  const dailyHasContent = existsSync(transcriptPath) && statSync(transcriptPath).size > 0;
-  appendFileSync(transcriptPath, `${dailyHasContent ? '\n' : ''}--- Session ${hh}:${mm} ---\n`, 'utf8');
+  appendFileSync(transcriptPath, `--- Session ${hh}:${mm} ---\n`, 'utf8');
 
-  const campaignHeader = makeSessionHeader(CAMPAIGN, SESSION_NUMBER, dateStr);
+  const campaignHeader = makeSessionHeader(CAMPAIGN, sessionNumber, dateStr);
   if (campaignHeader !== null) {
     appendFileSync(transcriptPath, campaignHeader, 'utf8');
   }
 
   const manifest = {
     session_id: id,
+    session_number: sessionNumber,
     transcript_path: transcriptPath,
     whisper_model: WHISPER_MODEL,
     start_ms: now.getTime(),
@@ -212,6 +239,7 @@ async function startSession(channel) {
 
   session = {
     id,
+    sessionNumber,
     dir,
     startMs: Date.now(),
     users: new Map(),
@@ -277,6 +305,13 @@ async function stopSession() {
 
   const sessionDir = session.dir;
   const transcriptPath = session.manifest.transcript_path;
+  const sessionNumber = session.sessionNumber;
+
+  // Wait for any in-progress live batch to finish before sending final, so
+  // state.json isn't mid-write when the final batch reads it.
+  while (session?.transcribeRunning) {
+    await new Promise((r) => setTimeout(r, 200));
+  }
 
   if (session.workerSend) {
     try {
@@ -296,7 +331,7 @@ async function stopSession() {
 
   rmSync(sessionDir, { recursive: true, force: true });
   console.log(`[session] cleaned up ${sessionDir}`);
-  return transcriptPath;
+  return { transcriptPath, sessionNumber };
 }
 
 async function postTranscript(interaction, transcriptPath) {
@@ -365,13 +400,8 @@ function attachAudioReceiver(channel) {
         if (isFirstPacket) {
           isFirstPacket = false;
           if (user.lastPcmEndMs !== null) {
-            // Fill the silence gap between this turn and the previous one so
-            // that Whisper timestamps align with real wall-clock session time.
-            const gapMs = Math.min(Date.now() - user.lastPcmEndMs, 30_000);
-            if (gapMs > 20) {
-              const silentBytes = Math.round(gapMs / 1000 * BYTES_PER_SECOND);
-              user.pcmStream.write(Buffer.alloc(silentBytes, 0));
-            }
+            const silentBytes = silenceBytesForGap(Date.now() - user.lastPcmEndMs);
+            if (silentBytes > 0) user.pcmStream.write(Buffer.alloc(silentBytes, 0));
           }
         }
         user.pcmStream.write(pcm);
@@ -525,7 +555,13 @@ client.on('interactionCreate', async (interaction) => {
     }
     await interaction.deferReply();
     leaveChannel(interaction.guildId);
-    const transcriptPath = await stopSession();
+    const { transcriptPath, sessionNumber } = (await stopSession()) ?? {};
+    if (transcriptPath) {
+      const now = new Date();
+      const dateStr = now.toLocaleDateString('en-CA');  // YYYY-MM-DD in local tz
+      const dailyPath = join(OUTPUT_DIR, makeDailyFilename(CAMPAIGN, sessionNumber, dateStr));
+      appendToDaily(transcriptPath, dailyPath);
+    }
     syncWiki(transcriptPath);  // fire-and-forget — runs in background
     await interaction.editReply('Session complete. Transcript saved.');
     if (POST_TRANSCRIPT && transcriptPath) await postTranscript(interaction, transcriptPath);
@@ -639,30 +675,7 @@ client.on('interactionCreate', async (interaction) => {
   await interaction.followUp({ content: `**Previously on...**\n\n${summary}` });
 });
 
-// --- Auto-join / auto-leave ---
-
-client.on('voiceStateUpdate', async (oldState, newState) => {
-  if (newState.member?.user.bot || oldState.member?.user.bot) return;
-  const guild = newState.guild ?? oldState.guild;
-  const targetCh = guild.channels.cache.find(
-    (ch) => ch.isVoiceBased?.() && ch.name === TARGET_CHANNEL,
-  );
-  if (!targetCh) return;
-
-  if (newState.channelId === targetCh.id && !session && !getVoiceConnection(guild.id)) {
-    await joinChannel(targetCh);
-    await startSession(targetCh);
-  }
-
-  if (oldState.channelId === targetCh.id) {
-    const humans = targetCh.members.filter((m) => !m.user.bot);
-    if (humans.size === 0 && session) {
-      leaveChannel(guild.id);
-      const autoTranscriptPath = await stopSession();
-      syncWiki(autoTranscriptPath);  // fire-and-forget
-    }
-  }
-});
+// Recording is manual-only: use /record start and /record stop.
 
 // --- Startup ---
 

@@ -4,19 +4,68 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{% block title %}Scrollkeeper{% endblock %}</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="/static/style.css?v={{ static_version }}">
   <script src="https://unpkg.com/htmx.org@1.9.12" crossorigin="anonymous"></script>
+  <script src="/static/wordblock.js?v={{ static_version }}"></script>
 </head>
 <body>
   <div id="progress-bar"></div>
+
   <header>
-    <a href="/" class="logo">Scrollkeeper</a>
+    <a href="/" class="logo">✦ Scrollkeeper</a>
     <nav class="main-nav">
-      <a href="/stats" class="nav-link">Stats</a>
+      <a href="/stats" class="nav-link" id="nav-chronicles">Chronicles</a>
     </nav>
   </header>
+
   <main>
     {% block content %}{% endblock %}
   </main>
+
+  <script>
+  /* Mark active nav link */
+  if (location.pathname === '/stats') {
+    document.getElementById('nav-chronicles').classList.add('active');
+  }
+
+  /* Floating dust motes */
+  (function() {
+    const c = document.createElement('canvas');
+    c.style.cssText = 'position:fixed;top:0;left:0;pointer-events:none;z-index:2;opacity:0.55';
+    document.body.appendChild(c);
+    const ctx = c.getContext('2d');
+    let W, H, motes;
+    function init() {
+      W = c.width = innerWidth;
+      H = c.height = innerHeight;
+      motes = Array.from({length: 20}, () => ({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: Math.random() * 1.3 + 0.2,
+        vx: (Math.random() - 0.5) * 0.18,
+        vy: -(Math.random() * 0.38 + 0.08),
+        a: Math.random() * 0.45 + 0.08,
+      }));
+    }
+    window.addEventListener('resize', init);
+    init();
+    function frame() {
+      ctx.clearRect(0, 0, W, H);
+      motes.forEach(m => {
+        m.x += m.vx; m.y += m.vy;
+        if (m.y < -4) { m.y = H + 3; m.x = Math.random() * W; }
+        if (m.x < -4 || m.x > W + 4) m.x = m.x < 0 ? W : 0;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.r, 0, 6.28);
+        ctx.fillStyle = `rgba(201,168,76,${m.a})`;
+        ctx.fill();
+      });
+      requestAnimationFrame(frame);
+    }
+    frame();
+  })();
+  </script>
 </body>
 </html>

@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import wave
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -14,7 +15,7 @@ from faster_whisper import WhisperModel
 
 from datetime import datetime
 
-from merger import append_segments, words_to_utterances
+from merger import overwrite_segments, words_to_utterances
 
 log = logging.getLogger("transcribe")
 logging.basicConfig(
@@ -30,6 +31,7 @@ BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH
 MIN_CHUNK_BYTES = BYTES_PER_SECOND * 5  # skip chunks < 5 s
 
 _model: WhisperModel | None = None
+_model_lock = threading.Lock()
 
 
 def _get_model(model_name: str, device: str = "cpu", num_workers: int = 1) -> WhisperModel:
@@ -93,11 +95,13 @@ def transcribe_user(
     from_byte: int,
     final: bool,
     initial_prompt: str | None = None,
-) -> tuple[str, int, list[tuple[float, str, str]]]:
+    pcm_base_bytes: int = 0,
+) -> tuple[str, int, list[tuple[float, str, str]], int]:
     """Transcribe one user's pending PCM audio.
 
-    Returns (user_id, new_byte_offset, words) where words is a list of
-    (absolute_time_secs, username, word_text) tuples.
+    Returns (user_id, new_byte_offset, words, trimmed_bytes) where words is a
+    list of (absolute_time_secs, username, word_text) tuples and trimmed_bytes
+    is how many bytes were removed from the front of the PCM file (non-final only).
     """
     user_id = str(user["user_id"])
     username = user["username"]
@@ -105,15 +109,15 @@ def transcribe_user(
 
     pcm_path = session_dir / f"{user_id}.pcm"
     if not pcm_path.exists():
-        return user_id, 0, []
+        return user_id, 0, [], 0
 
     pcm_data = pcm_path.read_bytes()
     available = len(pcm_data) - from_byte
 
     if available <= 0:
-        return user_id, from_byte, []
+        return user_id, from_byte, [], 0
     if available < MIN_CHUNK_BYTES and not final:
-        return user_id, from_byte, []
+        return user_id, from_byte, [], 0
 
     chunk = pcm_data[from_byte:]
     processed_to = len(pcm_data)
@@ -125,16 +129,21 @@ def transcribe_user(
 
     words: list[tuple[float, str, str]] = []
     try:
-        segments, _ = model.transcribe(
-            tmp_path,
-            language="en",
-            beam_size=5,
-            word_timestamps=True,
-            initial_prompt=initial_prompt,
-            condition_on_previous_text=False,
-            no_repeat_ngram_size=5,
-        )
-        time_offset = byte_offset_to_time(session_offset, from_byte)
+        with _model_lock:
+            segments, _ = model.transcribe(
+                tmp_path,
+                language="en",
+                beam_size=5,
+                word_timestamps=True,
+                initial_prompt=initial_prompt,
+                condition_on_previous_text=False,
+                no_repeat_ngram_size=5,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 500},
+            )
+        # pcm_base_bytes tracks how many bytes were trimmed from the front of the
+        # PCM file in previous batches, so timestamps stay anchored to session start.
+        time_offset = byte_offset_to_time(session_offset, pcm_base_bytes + from_byte)
         chunk_secs = available / BYTES_PER_SECOND
         word_count = 0
         for seg in segments:
@@ -150,12 +159,12 @@ def transcribe_user(
         log.info("Transcribed %s — %.1fs chunk, %d word(s)", username, chunk_secs, word_count)
         if not final:
             _trim_pcm(pcm_path, processed_to)
-            return user_id, 0, words
+            return user_id, 0, words, processed_to
         else:
-            return user_id, processed_to, words
+            return user_id, processed_to, words, 0
     except Exception as e:
         log.warning("Whisper failed for %s: %s", username, e)
-        return user_id, processed_to, words
+        return user_id, processed_to, words, 0
     finally:
         try:
             os.unlink(tmp_path)
@@ -172,37 +181,37 @@ def run(session_dir: Path, model_name: str, final: bool = False,
     session_start = datetime.fromtimestamp(start_ms / 1000) if start_ms else None
     all_words: list[tuple[float, str, str]] = []
 
+    pcm_base_offsets: dict = state.get("pcm_base_offsets", {})
     futures: dict = {}
     with ThreadPoolExecutor(max_workers=max(len(manifest["users"]), 1)) as executor:
         for user in manifest["users"]:
             user_id = str(user["user_id"])
             from_byte = state["offsets"].get(user_id, 0)
+            pcm_base = pcm_base_offsets.get(user_id, 0)
             fut = executor.submit(
-                transcribe_user, user, session_dir, model, from_byte, final, initial_prompt
+                transcribe_user, user, session_dir, model, from_byte, final, initial_prompt, pcm_base
             )
             futures[fut] = user.get("username", user_id)
 
     for fut in as_completed(futures):
         try:
-            uid, new_offset, words = fut.result()
+            uid, new_offset, words, trimmed = fut.result()
             state["offsets"][uid] = new_offset
+            if trimmed:
+                pcm_base_offsets[uid] = pcm_base_offsets.get(uid, 0) + trimmed
             all_words.extend(words)
         except Exception as e:
             log.warning("transcribe_user raised for %s: %s", futures[fut], e)
+
+    state["pcm_base_offsets"] = pcm_base_offsets
 
     new_segments = words_to_utterances(all_words)
     state["segments"] = state["segments"] + new_segments
 
     transcript_path = Path(manifest["transcript_path"])
-    last_ts = append_segments(
-        new_segments,
-        transcript_path,
-        session_start=session_start,
-        last_ts=state.get("last_ts"),
-    )
-    state["last_ts"] = last_ts
+    overwrite_segments(state["segments"], transcript_path, session_start=session_start)
     save_state(session_dir, state)
-    log.info("Transcript (+%d lines) → %s", len(new_segments), transcript_path)
+    log.info("Transcript (+%d segments) → %s", len(new_segments), transcript_path)
     return len(new_segments)
 
 
@@ -238,6 +247,8 @@ def main() -> None:
     parser.add_argument("--final", action="store_true")
     parser.add_argument("--model", default="large-v3-turbo")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--initial-prompt", default=None, dest="initial_prompt",
+                        help="Vocabulary hint: character names, place names, spell names")
     parser.add_argument(
         "--num-workers",
         type=int,
@@ -257,7 +268,8 @@ def main() -> None:
     else:
         if not args.session_dir:
             parser.error("session_dir is required unless --worker is specified")
-        run(Path(args.session_dir), model_name=args.model, final=args.final, device=args.device)
+        run(Path(args.session_dir), model_name=args.model, final=args.final, device=args.device,
+            initial_prompt=args.initial_prompt)
 
 
 if __name__ == "__main__":
